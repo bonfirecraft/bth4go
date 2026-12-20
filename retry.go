@@ -5,7 +5,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
 )
 
 // RetryDecision is returned by a RetryPolicy after a failed attempt.

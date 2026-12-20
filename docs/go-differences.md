@@ -26,10 +26,10 @@ dashboard. Public APIs follow idiomatic Go 1.27 conventions rather than Java bui
 | Schedule zones | `java.time.ZoneId` (`ZoneOffset.UTC` `"Z"`, `"+05:30"`, `"Asia/Kolkata"`) | `WithZoneName("Asia/Kolkata")` / `WithZoneName("+05:30")` or `WithZone(loc)`. Reads all `java.time.ZoneId` offset forms (`"Z"`, `"+05:30"`, `"UTC+2"`, `"GMT-04:00"`, `"UT"`) and rejects non-portable `time.Local` / custom `FixedZone` labels before writing |
 | JSON codec | Pluggable `JsonMapper` (Jackson / Gson) | Default `encoding/json` mapper (`bth.DefaultJSONMapper()`), overridable via `bth.JSONMapper` interface |
 | Logging | SLF4J | `log/slog` (`*slog.Logger`, defaults to `slog.Default()`) |
-| Metrics | `bth4j-micrometer` (Micrometer) | `github.com/BonfireTrunk/bth4go/otel` (`package bthotel`, OpenTelemetry Go `metric.Meter`) |
+| Metrics | `bth4j-micrometer` (Micrometer) | `github.com/bonfirecraft/bth4go/otel` (`package bthotel`, OpenTelemetry Go `metric.Meter`) |
 | SQLite driver | JDBC `DataSource` (e.g. `sqlite-jdbc`) | `database/sql` (`*sql.DB`) with zero production driver imports; tested with `modernc.org/sqlite` |
 | Static dashboard serving | Filesystem directory only | Supports both `adminhttp.WithStaticFS(dashboard.FS())` and `adminhttp.WithStaticDir(dir)` (confined via `os.OpenRoot`) |
-| Module layout | Maven multi-module POM | Single root module `github.com/BonfireTrunk/bth4go` with per-store/adapter packages (`sqlite`, `postgres`, `redis`, `otel`, `adminhttp`, `dashboard`, `bthtest`, `storetest`); Go links only imported packages |
+| Module layout | Maven multi-module POM | Single root module `github.com/bonfirecraft/bth4go` with per-store/adapter packages (`sqlite`, `postgres`, `redis`, `otel`, `adminhttp`, `dashboard`, `bthtest`, `storetest`); Go links only imported packages |
 
 ## Swapping or Co-Running Java (`bth4j`) and Go (`bth4go`) on the Same Store
 

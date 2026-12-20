@@ -3,9 +3,9 @@ package spi
 import (
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
-	"github.com/BonfireTrunk/bth4go/internal/storedtext"
-	"github.com/BonfireTrunk/bth4go/internal/timeutil"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/storedtext"
+	"github.com/bonfirecraft/bth4go/internal/timeutil"
 )
 
 // MaxTimeFromNow is the furthest instant or duration accepted by stores (36,525 days).

@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 // Promote moves up to limit due SCHEDULED tasks to QUEUED and reports the earliest remaining due time.

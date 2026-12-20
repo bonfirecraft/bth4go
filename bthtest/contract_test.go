@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/bthtest"
-	"github.com/BonfireTrunk/bth4go/spi"
-	"github.com/BonfireTrunk/bth4go/storetest"
+	"github.com/bonfirecraft/bth4go/bthtest"
+	"github.com/bonfirecraft/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/storetest"
 )
 
 func TestInMemoryStoreContract(t *testing.T) {

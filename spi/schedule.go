@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/timeutil"
+	"github.com/bonfirecraft/bth4go/internal/timeutil"
 )
 
 const (

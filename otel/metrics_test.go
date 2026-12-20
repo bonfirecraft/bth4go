@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/bthtest"
-	bthotel "github.com/BonfireTrunk/bth4go/otel"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/bthtest"
+	bthotel "github.com/bonfirecraft/bth4go/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )

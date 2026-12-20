@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/jsonutil"
-	"github.com/BonfireTrunk/bth4go/internal/storedtext"
-	"github.com/BonfireTrunk/bth4go/internal/timeutil"
+	"github.com/bonfirecraft/bth4go/internal/jsonutil"
+	"github.com/bonfirecraft/bth4go/internal/storedtext"
+	"github.com/bonfirecraft/bth4go/internal/timeutil"
 )
 
 // EncodeHeaders encodes headers as a JSON object of strings, returning nil when empty.

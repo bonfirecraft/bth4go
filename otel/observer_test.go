@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	bthotel "github.com/BonfireTrunk/bth4go/otel"
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go"
+	bthotel "github.com/bonfirecraft/bth4go/otel"
+	"github.com/bonfirecraft/bth4go/spi"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"

@@ -22,9 +22,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
-	"github.com/BonfireTrunk/bth4go/internal/jsonutil"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/jsonutil"
 )
 
 const (

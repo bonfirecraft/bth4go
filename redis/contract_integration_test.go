@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/redis"
-	"github.com/BonfireTrunk/bth4go/spi"
-	"github.com/BonfireTrunk/bth4go/storetest"
+	"github.com/bonfirecraft/bth4go/redis"
+	"github.com/bonfirecraft/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/storetest"
 	goredis "github.com/redis/go-redis/v9"
 )
 

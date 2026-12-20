@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/postgres"
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/postgres"
+	"github.com/bonfirecraft/bth4go/spi"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"

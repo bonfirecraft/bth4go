@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 type fakeAckStore struct {

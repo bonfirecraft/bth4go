@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
 )
 
 // MaxTimeFromNow is the furthest instant from now (either direction) and the longest duration

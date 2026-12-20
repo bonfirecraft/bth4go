@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
-	"github.com/BonfireTrunk/bth4go/internal/cron"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/cron"
 )
 
 func mustParseInstant(t *testing.T, s string) time.Time {

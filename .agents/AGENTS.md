@@ -1,7 +1,7 @@
 # bth4go Agent Guide
 
 ## Layout
-Single root module `github.com/BonfireTrunk/bth4go` (`go 1.27.0`), package `bth`:
+Single root module `github.com/bonfirecraft/bth4go` (`go 1.27.0`), package `bth`:
 - Core packages (zero third-party runtime imports):
   - `/` (`package bth`): core runner, client, admin ops, task types, executors, events, views.
   - `/spi`: store SPI interfaces, records, JSON codecs, argument validation, shared leaf enums/types.

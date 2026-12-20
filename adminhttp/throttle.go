@@ -6,7 +6,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/BonfireTrunk/bth4go"
+	"github.com/bonfirecraft/bth4go"
 )
 
 const (

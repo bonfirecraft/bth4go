@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 // FaultCut specifies where in a store call or server round trip a fault is injected.

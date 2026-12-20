@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/BonfireTrunk/bth4go"
+	"github.com/bonfirecraft/bth4go"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )

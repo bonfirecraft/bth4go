@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 // Enqueue stores a single task atomically.

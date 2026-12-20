@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
 )
 
 // ProcessorFunc executes one task attempt for payload type T.

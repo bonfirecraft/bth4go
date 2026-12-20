@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
-	"github.com/BonfireTrunk/bth4go/internal/timeutil"
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/timeutil"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 var _ bth.AdminOps = (*fakeAdminOps)(nil)

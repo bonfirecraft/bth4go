@@ -3,8 +3,8 @@ package spi
 import (
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
-	"github.com/BonfireTrunk/bth4go/internal/storedtext"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/storedtext"
 )
 
 // RequireCount returns a validation error when count is below 1.

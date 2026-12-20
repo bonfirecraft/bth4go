@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
+	"github.com/bonfirecraft/bth4go"
 	"go.opentelemetry.io/otel/attribute"
 )
 

@@ -29,10 +29,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/bthtest"
-	"github.com/BonfireTrunk/bth4go/dashboard"
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/bthtest"
+	"github.com/bonfirecraft/bth4go/dashboard"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
 )
 
 type loginSession struct {

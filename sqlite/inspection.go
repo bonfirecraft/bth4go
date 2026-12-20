@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 // Task returns the stored task record for id, or nil if not found or key-only.

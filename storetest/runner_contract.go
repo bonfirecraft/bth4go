@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 // RunnerContractConfig supplies a fresh store factory for end-to-end BackgroundRunner tests.
