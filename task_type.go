@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
-	"github.com/BonfireTrunk/bth4go/internal/storedtext"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/storedtext"
 )
 
 // Void is the payload type for tasks without a payload.

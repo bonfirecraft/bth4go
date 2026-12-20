@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 	goredis "github.com/redis/go-redis/v9"
 )
 

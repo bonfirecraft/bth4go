@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/bthtest"
-	"github.com/BonfireTrunk/bth4go/sqlite"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/bthtest"
+	"github.com/bonfirecraft/bth4go/sqlite"
 )
 
 // TestJavaToGoAndBackStoreSwap seeds raw SQLite schema v2 rows exactly as bth4j v5.0.1

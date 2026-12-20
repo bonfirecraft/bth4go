@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	bthredis "github.com/BonfireTrunk/bth4go/redis"
-	"github.com/BonfireTrunk/bth4go/spi"
+	bthredis "github.com/bonfirecraft/bth4go/redis"
+	"github.com/bonfirecraft/bth4go/spi"
 	goredis "github.com/redis/go-redis/v9"
 )
 

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 func registerStoreMaintenanceAndAdminTests(run func(name string, fn func(t *testing.T, e *storeEnv)), cfg StoreContractConfig) {

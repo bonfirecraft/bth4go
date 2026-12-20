@@ -1,6 +1,6 @@
 # Background Task Handler for Go (bth4go)
 
-A Go 1.27 port of [bth4j](https://github.com/BonfireTrunk/bth4j) (v5.0.2) — a background task library with
+A Go 1.27 port of [bth4j](https://github.com/bonfirecraft/bth4j) (v5.0.2) — a background task library with
 at-least-once delivery. Tasks live in a shared store, multiple runner instances share the work through that
 store, and every state transition is atomic and guarded by a revision so a runner that lost its lease cannot
 overwrite a task.
@@ -15,25 +15,25 @@ overwrite a task.
 
 ## Package Layout
 
-All packages live in the single root module `github.com/BonfireTrunk/bth4go`; Go only compiles and links the packages your application imports.
+All packages live in the single root module `github.com/bonfirecraft/bth4go`; Go only compiles and links the packages your application imports.
 
 | Package | Import Path | External Deps | Purpose |
 |---|---|---|---|
-| Core (`package bth`) | `github.com/BonfireTrunk/bth4go` | None | Runner, client, admin ops, task types, executors, events |
-| SPI (`package spi`) | `github.com/BonfireTrunk/bth4go/spi` | None | Store interfaces, records, JSON codecs, argument validation |
-| Test helpers (`package bthtest`) | `github.com/BonfireTrunk/bth4go/bthtest` | None | `InMemoryStore` and `MutableClock` |
-| Contracts (`package storetest`) | `github.com/BonfireTrunk/bth4go/storetest` | None | `StoreContract`, `RunnerContract`, `FaultContract`, `RunnerFaultContract` |
-| Admin HTTP (`package adminhttp`) | `github.com/BonfireTrunk/bth4go/adminhttp` | None | `/api/v1` JSON API on `net/http` with auth, sessions, CSRF, throttling |
-| Dashboard (`package dashboard`) | `github.com/BonfireTrunk/bth4go/dashboard` | None | Embedded static Vue 3 operator dashboard (`dashboard.FS()`) |
-| SQLite store (`package sqlite`) | `github.com/BonfireTrunk/bth4go/sqlite` | `modernc.org/sqlite` (tests only) | `database/sql` SQLite store (schema v2) |
-| Postgres store (`package postgres`) | `github.com/BonfireTrunk/bth4go/postgres` | `github.com/jackc/pgx/v5` | PostgreSQL store (schema v4) |
-| Redis store (`package redis`) | `github.com/BonfireTrunk/bth4go/redis` | `github.com/redis/go-redis/v9` | Redis / Valkey store (schema v8) |
-| OpenTelemetry (`package bthotel`) | `github.com/BonfireTrunk/bth4go/otel` | `go.opentelemetry.io/otel` | Task observer counters/histograms and runner/admin gauges |
+| Core (`package bth`) | `github.com/bonfirecraft/bth4go` | None | Runner, client, admin ops, task types, executors, events |
+| SPI (`package spi`) | `github.com/bonfirecraft/bth4go/spi` | None | Store interfaces, records, JSON codecs, argument validation |
+| Test helpers (`package bthtest`) | `github.com/bonfirecraft/bth4go/bthtest` | None | `InMemoryStore` and `MutableClock` |
+| Contracts (`package storetest`) | `github.com/bonfirecraft/bth4go/storetest` | None | `StoreContract`, `RunnerContract`, `FaultContract`, `RunnerFaultContract` |
+| Admin HTTP (`package adminhttp`) | `github.com/bonfirecraft/bth4go/adminhttp` | None | `/api/v1` JSON API on `net/http` with auth, sessions, CSRF, throttling |
+| Dashboard (`package dashboard`) | `github.com/bonfirecraft/bth4go/dashboard` | None | Embedded static Vue 3 operator dashboard (`dashboard.FS()`) |
+| SQLite store (`package sqlite`) | `github.com/bonfirecraft/bth4go/sqlite` | `modernc.org/sqlite` (tests only) | `database/sql` SQLite store (schema v2) |
+| Postgres store (`package postgres`) | `github.com/bonfirecraft/bth4go/postgres` | `github.com/jackc/pgx/v5` | PostgreSQL store (schema v4) |
+| Redis store (`package redis`) | `github.com/bonfirecraft/bth4go/redis` | `github.com/redis/go-redis/v9` | Redis / Valkey store (schema v8) |
+| OpenTelemetry (`package bthotel`) | `github.com/bonfirecraft/bth4go/otel` | `go.opentelemetry.io/otel` | Task observer counters/histograms and runner/admin gauges |
 
 The root module package name is `bth` (distinct from the repo suffix `bth4go`):
 
 ```go
-import "github.com/BonfireTrunk/bth4go"
+import "github.com/bonfirecraft/bth4go"
 
 // used as bth.NewRunner, bth.NewClient, bth.TaskType, ...
 ```
@@ -49,8 +49,8 @@ import (
 	"log"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/bthtest"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/bthtest"
 )
 
 type EmailPayload struct {

@@ -6,7 +6,7 @@ import (
 	"maps"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
 )
 
 // StoreInfo identifies a store engine and its schema version.

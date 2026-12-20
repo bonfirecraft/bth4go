@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 // claimPositions maps each field in claimFields to its index in a CLAIM reply entry.

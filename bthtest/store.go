@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 const (

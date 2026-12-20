@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/bthtest"
+	"github.com/bonfirecraft/bth4go/bthtest"
 )
 
 func newTestClock() *bthtest.MutableClock {

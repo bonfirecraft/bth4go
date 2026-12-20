@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 // RunnerFaultContractConfig configures RunRunnerFaultContract against a fault-injectable store.

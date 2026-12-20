@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
 )
 
 // ErrExecutorShutdown is returned by Executor.ExecuteWithSlot after Shutdown has been called.

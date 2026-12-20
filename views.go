@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 // TaskView is the application-facing view of a task with queue and type names resolved.

@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/cron"
-	"github.com/BonfireTrunk/bth4go/internal/timeutil"
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/internal/cron"
+	"github.com/bonfirecraft/bth4go/internal/timeutil"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 const (

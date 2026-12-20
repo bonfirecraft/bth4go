@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
 )
 
 // DefaultAddr is the default listen address for Server (loopback only).

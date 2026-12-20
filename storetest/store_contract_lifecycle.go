@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 func registerStoreLifecycleTests(run func(name string, fn func(t *testing.T, e *storeEnv))) {

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
-	"github.com/BonfireTrunk/bth4go/internal/storedtext"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/storedtext"
 )
 
 const maxCached = 256

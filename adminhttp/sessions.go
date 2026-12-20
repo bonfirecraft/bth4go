@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
+	"github.com/bonfirecraft/bth4go"
 )
 
 const (

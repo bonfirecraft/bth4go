@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 var defaultClockStart = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)

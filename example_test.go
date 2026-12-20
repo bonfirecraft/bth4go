@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go"
-	"github.com/BonfireTrunk/bth4go/bthtest"
+	"github.com/bonfirecraft/bth4go"
+	"github.com/bonfirecraft/bth4go/bthtest"
 )
 
 func TestErgonomicEnqueueOptionsAndZoneName(t *testing.T) {

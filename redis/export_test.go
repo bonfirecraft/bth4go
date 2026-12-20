@@ -1,6 +1,6 @@
 package redis
 
-import "github.com/BonfireTrunk/bth4go/spi"
+import "github.com/bonfirecraft/bth4go/spi"
 
 // ExportedKeys exposes the internal key helper to package redis_test.
 type ExportedKeys = keys

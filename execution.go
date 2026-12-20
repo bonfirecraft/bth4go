@@ -14,10 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/internal/btherr"
-	"github.com/BonfireTrunk/bth4go/internal/storedtext"
-	"github.com/BonfireTrunk/bth4go/internal/timeutil"
-	"github.com/BonfireTrunk/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/internal/btherr"
+	"github.com/bonfirecraft/bth4go/internal/storedtext"
+	"github.com/bonfirecraft/bth4go/internal/timeutil"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 const (

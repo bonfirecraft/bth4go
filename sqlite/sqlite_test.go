@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BonfireTrunk/bth4go/spi"
-	"github.com/BonfireTrunk/bth4go/sqlite"
+	"github.com/bonfirecraft/bth4go/spi"
+	"github.com/bonfirecraft/bth4go/sqlite"
 	_ "modernc.org/sqlite"
 )
 
