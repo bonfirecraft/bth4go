@@ -1323,7 +1323,9 @@ func (s *osResourceSampler) readCgroupV2Memory() (float64, bool) {
 		if !ok {
 			continue
 		}
-		return clamp01(float64(current) / float64(limit)), true
+		inactiveFile := readCgroupStatUint(filepath.Join(dir, "memory.stat"), "inactive_file")
+		workingSet := current - min(current, inactiveFile)
+		return clamp01(float64(workingSet) / float64(limit)), true
 	}
 	return math.NaN(), false
 }
@@ -1397,9 +1399,44 @@ func (s *osResourceSampler) readCgroupV1Memory() (float64, bool) {
 		if !okU {
 			continue
 		}
-		return clamp01(float64(usage) / float64(limit)), true
+		inactiveFile := readCgroupStatUint(filepath.Join(dir, "memory.stat"), "total_inactive_file", "inactive_file")
+		workingSet := usage - min(usage, inactiveFile)
+		return clamp01(float64(workingSet) / float64(limit)), true
 	}
 	return math.NaN(), false
+}
+
+func readCgroupStatUint(path string, keys ...string) uint64 {
+	if len(keys) == 0 {
+		return 0
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	values := make(map[string]uint64, len(keys))
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		for _, want := range keys {
+			if fields[0] == want {
+				if v, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+					values[want] = v
+				}
+				break
+			}
+		}
+	}
+	for _, want := range keys {
+		if v, ok := values[want]; ok {
+			return v
+		}
+	}
+	return 0
 }
 
 func readUintFile(path string) (uint64, bool) {

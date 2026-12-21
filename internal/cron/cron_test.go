@@ -257,12 +257,56 @@ func TestCronStandardDayOfWeekParity(t *testing.T) {
 		}
 	}
 
-	// Leap-day century gap: Sunday 2088-02-29 -> next Sunday Feb 29 is 2128-02-29 (40 years later, skipping non-leap 2100).
-	got := mustNext(t, "0 0 29 2 0", "2088-02-29T00:00:00Z", time.UTC)
-	want := mustParseInstant(t, "2128-02-29T00:00:00Z")
+	// Leap-day century gap: 2096-02-29 -> next Feb 29 is 2104-02-29 (8 years later, skipping non-leap 2100).
+	got := mustNext(t, "0 0 29 2 *", "2096-02-29T00:00:00Z", time.UTC)
+	want := mustParseInstant(t, "2104-02-29T00:00:00Z")
 	if !got.Equal(want) {
 		t.Errorf("leap-day century gap got %v, want %v", got, want)
 	}
+}
+
+func TestDayOfMonthAndDayOfWeekUnion(t *testing.T) {
+	t.Parallel()
+
+	collect := func(t *testing.T, expr, after string, count int) []time.Time {
+		t.Helper()
+		out := make([]time.Time, 0, count)
+		cur := mustParseInstant(t, after)
+		for range count {
+			next, ok, err := cron.NextUTC(expr, cur)
+			if err != nil || !ok {
+				t.Fatalf("NextUTC(%q, %v) = (%v, %v, %v)", expr, cur, next, ok, err)
+			}
+			out = append(out, next)
+			cur = next
+		}
+		return out
+	}
+
+	assertTimes := func(t *testing.T, name string, got []time.Time, want ...string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: len=%d, want %d (%v)", name, len(got), len(want), got)
+		}
+		for i, w := range want {
+			if !got[i].Equal(mustParseInstant(t, w)) {
+				t.Errorf("%s[%d] = %v, want %s", name, i, got[i], w)
+			}
+		}
+	}
+
+	// 0 0 13 * 5: every 13th OR every Friday (Jan 2026: Fri 2, Fri 9, Tue 13, Fri 16)
+	assertTimes(t, "13-or-fri", collect(t, "0 0 13 * 5", "2026-01-01T00:00:00Z", 4),
+		"2026-01-02T00:00:00Z", "2026-01-09T00:00:00Z", "2026-01-13T00:00:00Z", "2026-01-16T00:00:00Z")
+	// Friday the 13th (2026-02-13) fires once, not twice
+	assertTimes(t, "fri-13-dedup", collect(t, "0 0 13 * 5", "2026-02-12T00:00:00Z", 2),
+		"2026-02-13T00:00:00Z", "2026-02-20T00:00:00Z")
+	// 1st/15th OR Monday (Jan 2026: Mon 5, Mon 12, Thu 15)
+	assertTimes(t, "1-15-or-mon", collect(t, "0 0 1,15 * MON", "2026-01-01T00:00:00Z", 3),
+		"2026-01-05T00:00:00Z", "2026-01-12T00:00:00Z", "2026-01-15T00:00:00Z")
+	// Stepped wildcard (*/10 = 1, 11, 21, 31) is restricted, so union with Friday (Jan 2026: Fri 2, Fri 9, Sun 11)
+	assertTimes(t, "step-dom-or-fri", collect(t, "0 0 */10 * 5", "2026-01-01T00:00:00Z", 3),
+		"2026-01-02T00:00:00Z", "2026-01-09T00:00:00Z", "2026-01-11T00:00:00Z")
 }
 
 func TestCacheBoundedAndNormalized(t *testing.T) {
@@ -310,6 +354,8 @@ func TestExhaustiveDSTTransitionsAgainstPlainSearch(t *testing.T) {
 		"0 */6 * * *",
 		"0 0,1,2,3 * * *",
 		"*/20 * * * *",
+		"0 0 13 * 5",
+		"30 2 1,15 * 0",
 	}
 	zones := []string{
 		"America/New_York",
@@ -382,6 +428,7 @@ func plainSearch(expr string, after time.Time, loc *time.Location) time.Time {
 	dom := parsePlainField(f[2], 1, 31)
 	months := parsePlainField(f[3], 1, 12)
 	dow := parsePlainField(f[4], 0, 6)
+	bothDaysRestricted := f[2] != "*" && f[4] != "*"
 	everyMinOrHour := strings.HasPrefix(f[0], "*") || strings.HasPrefix(f[1], "*")
 
 	first := after.In(loc)
@@ -396,7 +443,13 @@ func plainSearch(expr string, after time.Time, loc *time.Location) time.Time {
 				break
 			}
 		}
-		if !months[int(day.Month())] || !dom[day.Day()] || !dow[int(day.Weekday())] {
+		domHit := dom[day.Day()]
+		dowHit := dow[int(day.Weekday())]
+		dayHit := domHit && dowHit
+		if bothDaysRestricted {
+			dayHit = domHit || dowHit
+		}
+		if !months[int(day.Month())] || !dayHit {
 			continue
 		}
 		for h := range 24 {

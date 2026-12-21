@@ -424,6 +424,52 @@ func TestOSResourceSamplerCgroupAndFallbacks(t *testing.T) {
 		}
 	})
 
+	t.Run("cgroup v2 memory excludes reclaimable inactive_file page cache", func(t *testing.T) {
+		root := t.TempDir()
+		cgRoot := filepath.Join(root, "cgroup")
+		procCG := filepath.Join(root, "self_cgroup")
+		writeFile(t, procCG, "0::/kubepods/pod1\n")
+		writeFile(t, filepath.Join(cgRoot, "kubepods/pod1/memory.max"), "500000\n")
+		writeFile(t, filepath.Join(cgRoot, "kubepods/pod1/memory.current"), "450000\n")
+		writeFile(t, filepath.Join(cgRoot, "kubepods/pod1/memory.stat"), "anon 150000\ninactive_file 300000\nactive_file 0\n")
+
+		s := newOSResourceSamplerWithPaths(MemorySignalHeapAndSystem, cgRoot, procCG, "", "", nil, 10*sec)
+		sample := s.Sample(11 * sec)
+		if math.Abs(sample.System-0.30) > 0.001 {
+			t.Fatalf("cgroup v2 working-set memory = %v, want 0.30", sample.System)
+		}
+
+		// Clamp at 0 when inactive_file exceeds memory.current.
+		writeFile(t, filepath.Join(cgRoot, "kubepods/pod1/memory.stat"), "inactive_file 600000\n")
+		clamped := newOSResourceSamplerWithPaths(MemorySignalHeapAndSystem, cgRoot, procCG, "", "", nil, 10*sec).Sample(11 * sec)
+		if clamped.System != 0 {
+			t.Fatalf("cgroup v2 clamped memory = %v, want 0", clamped.System)
+		}
+	})
+
+	t.Run("cgroup v1 memory excludes reclaimable total_inactive_file page cache", func(t *testing.T) {
+		root := t.TempDir()
+		cgRoot := filepath.Join(root, "cgroup")
+		procCG := filepath.Join(root, "self_cgroup")
+		writeFile(t, procCG, "6:memory:/docker/abc\n")
+		writeFile(t, filepath.Join(cgRoot, "memory/docker/abc/memory.limit_in_bytes"), "2000000\n")
+		writeFile(t, filepath.Join(cgRoot, "memory/docker/abc/memory.usage_in_bytes"), "1900000\n")
+		writeFile(t, filepath.Join(cgRoot, "memory/docker/abc/memory.stat"), "cache 1400000\ninactive_file 1100000\ntotal_inactive_file 1300000\n")
+
+		s := newOSResourceSamplerWithPaths(MemorySignalHeapAndSystem, cgRoot, procCG, "", "", nil, 10*sec)
+		sample := s.Sample(11 * sec)
+		if math.Abs(sample.System-0.30) > 0.001 {
+			t.Fatalf("cgroup v1 working-set memory = %v, want 0.30", sample.System)
+		}
+
+		// Fall back to inactive_file when total_inactive_file is absent.
+		writeFile(t, filepath.Join(cgRoot, "memory/docker/abc/memory.stat"), "inactive_file 1100000\n")
+		fallback := newOSResourceSamplerWithPaths(MemorySignalHeapAndSystem, cgRoot, procCG, "", "", nil, 10*sec).Sample(11 * sec)
+		if math.Abs(fallback.System-0.40) > 0.001 {
+			t.Fatalf("cgroup v1 fallback working-set memory = %v, want 0.40", fallback.System)
+		}
+	})
+
 	t.Run("cross-platform runtime/metrics CPU fallback", func(t *testing.T) {
 		totalSec := 10.0
 		idleSec := 8.0

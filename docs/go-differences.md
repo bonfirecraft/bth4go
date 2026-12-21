@@ -6,7 +6,7 @@ dashboard. Public APIs follow idiomatic Go 1.27 conventions rather than Java bui
 
 ## Wire & Store Compatibility (Identical to bth4j v5.0.2)
 
-- **SQLite** (`sqlite`): Schema v2 (`STRICT` tables, key-only state `7`, `busy_timeout >= 1000ms`, WAL mode, `BEGIN IMMEDIATE` serialized writes).
+- **SQLite** (`sqlite`): Schema v2 (`STRICT` tables, key-only state `7`, `busy_timeout >= 1000ms`, WAL mode, `BEGIN IMMEDIATE` serialized writes), plus opt-in `sqlite.WithPreparedStatements(true)` (off by default, matching `SqliteTaskStore.Builder.preparedStatements(true)` in `bth4j`, to reuse prepared statements within `EnqueueAll` and `AckAll` batch transactions).
 - **PostgreSQL** (`postgres`): Schema v4 (19 DDL statements, `timestamptz(3)`, `text COLLATE "C"` schedule IDs, `smallint[]` runner coverage, `FOR UPDATE SKIP LOCKED` 2-pass claim, `pg_advisory_xact_lock` init).
 - **Redis / Valkey** (`redis`): Schema v8 (`{<namespace>}:*` hash-tagged keys, all 37 Lua scripts including `PAUSE_QUEUE`, damaged schedule/runner hash isolation, `HPEXPIREAT` & `maxmemory_policy == noeviction` checks).
 - **Admin HTTP (`/api/v1`)**: `Content-Type: application/json` required on request bodies (`415`), `Sec-Fetch-Site` cross-site sign-in check (`403`), `WithClientTimeout` (10s default, per-phase via `http.ResponseController` without timing store calls), `WithMaxConcurrentRequests` (64 default), `WithBearerToken` for non-browser API clients (`Authorization: Bearer <token>`, CSRF-free API mutations), `Referrer-Policy: no-referrer`, and no HSTS header (RFC 6797 port-scope safety).
