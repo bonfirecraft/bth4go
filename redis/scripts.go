@@ -761,7 +761,8 @@ local running = false
 local keep = false
 if kept and old.cron == new.cron and old.zone == new.zone and old.fd == new.fd then
   local st = occ and redis.call('HGET', P .. 't:' .. occ, 'state')
-  running = st and tonumber(st) < 3 or false
+  local stn = st and tonumber(st)
+  running = stn and stn < 3 or false
   keep = running or tonumber(kept) <= tonumber(ARGV[4])
 end
 if same and keep and (running or not occ) then return {'UNCHANGED', kept} end
@@ -942,7 +943,8 @@ local tkey = P .. 't:' .. id
 local v = fence(tkey, ARGV[3], 'uk', 'kk', 'cra', 'lease')
 if not v then return 0 end
 local at = now()
-if ARGV[6] == '1' and tonumber(v[7]) > at then return 0 end
+local held = tonumber(v[7])
+if ARGV[6] == '1' and held and held > at then return 0 end
 local extra = {}
 if not v[6] then extra = {'cra', at} end
 if ARGV[4] ~= '' then extra[#extra + 1] = 'crs'; extra[#extra + 1] = string.sub(ARGV[4], 2) end
@@ -984,7 +986,7 @@ local v = redis.call('HMGET', tkey, 'rev', 'state', 'q', 'uk', 'kk')
 if not v[1] then return 'NOT_FOUND' end
 if v[1] ~= ARGV[3] then return 'STALE' end
 local state = tonumber(v[2])
-if state < 4 or state > 6 then return 'NOT_RETRYABLE' end
+if not state or state < 4 or state > 6 then return 'NOT_RETRYABLE' end
 local at = now()
 local f = {'state', 0, 'sc', at, 'rev', tonumber(v[1]) + 1, 'due', at, 'att', 0}
 if v[4] then
@@ -1076,7 +1078,8 @@ redis.call('HDEL', ckey, 'paused')
 if ARGV[4] ~= '' then
   local occ = redis.call('HGET', ckey, 'occ')
   local st = occ and redis.call('HGET', P .. 't:' .. occ, 'state')
-  if not (st and tonumber(st) < 3) then
+  local stn = st and tonumber(st)
+  if not (stn and stn < 3) then
     redis.call('INCR', P .. 'cronrev')
     redis.call('HSET', ckey, 'next', ARGV[4], 'rev', redis.call('GET', P .. 'cronrev'))
     redis.call('HDEL', ckey, 'trg')

@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	maxProgressLength = 4 * 1024
-	maxStepNameLength = 64
-	maxStepResultLen  = 8 * 1024
-	maxTotalStepsLen  = 64 * 1024
-	deferUnknownDelay = 5 * time.Second
+	maxProgressLength   = 4 * 1024
+	maxStepNameLength   = 64
+	maxStepResultLen    = 8 * 1024
+	maxTotalStepsLen    = 64 * 1024
+	deferUnknownDelay   = 5 * time.Second
+	outcomeWriteTimeout = 5 * time.Second
 )
 
 type panicError struct {
@@ -95,7 +96,7 @@ func (tc *TaskContext) Progress(ctx context.Context, text string) error {
 		return err
 	}
 	if !ok {
-		tc.exec.leaseLost.Store(true)
+		tc.exec.markLeaseLost()
 		return NewLeaseLostError(fmt.Sprintf("lease of task %d was lost", tc.exec.record.ID))
 	}
 	return nil
@@ -108,7 +109,7 @@ func (tc *TaskContext) ClearProgress(ctx context.Context) error {
 		return err
 	}
 	if !ok {
-		tc.exec.leaseLost.Store(true)
+		tc.exec.markLeaseLost()
 		return NewLeaseLostError(fmt.Sprintf("lease of task %d was lost", tc.exec.record.ID))
 	}
 	return nil
@@ -215,7 +216,7 @@ func Step[R any](ctx context.Context, tc *TaskContext, name string, fn func(cont
 		return zero, err
 	}
 	if !saved {
-		exec.leaseLost.Store(true)
+		exec.markLeaseLost()
 		return zero, NewLeaseLostError(fmt.Sprintf("lease of task %d was lost before step %s could be recorded", exec.record.ID, name))
 	}
 	exec.steps[name] = entry
@@ -410,7 +411,9 @@ func (e *taskExecution) run(leaseCtx context.Context, freeSlot func()) {
 	if reg == nil {
 		freeSlot()
 		e.reporting.Store(true)
-		e.deferTask(leaseCtx, "no processor registered for "+e.view.TypeName())
+		outcomeCtx, cancelOutcome := outcomeContext(leaseCtx)
+		defer cancelOutcome()
+		e.deferTask(outcomeCtx, "no processor registered for "+e.view.TypeName())
 		return
 	}
 
@@ -419,13 +422,26 @@ func (e *taskExecution) run(leaseCtx context.Context, freeSlot func()) {
 	freeSlot()
 	e.reporting.Store(true)
 
+	outcomeCtx, cancelOutcome := outcomeContext(leaseCtx)
+	defer cancelOutcome()
+
 	if wasLeaseLossInterrupted {
-		e.fail(leaseCtx, NewLeaseLostError(fmt.Sprintf("lease of task %d was lost", e.record.ID)), "")
+		e.fail(outcomeCtx, NewLeaseLostError(fmt.Sprintf("lease of task %d was lost", e.record.ID)), "")
 	} else if failure == nil {
-		e.succeed(leaseCtx, started)
+		e.succeed(outcomeCtx, started)
 	} else {
-		e.fail(leaseCtx, failure, stack)
+		e.fail(outcomeCtx, failure, stack)
 	}
+}
+
+// outcomeContext preserves leaseCtx during normal execution so slow stores are not artificially cut
+// short; once shutdown cancels leaseCtx, it falls back to a bounded detached context so a task
+// whose body just finished can still fence-commit its outcome.
+func outcomeContext(leaseCtx context.Context) (context.Context, context.CancelFunc) {
+	if leaseCtx.Err() == nil {
+		return leaseCtx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(leaseCtx), outcomeWriteTimeout)
 }
 
 func (e *taskExecution) executeProcessor(reg *registration) (err error, stack string, leaseLossInterrupted bool) {

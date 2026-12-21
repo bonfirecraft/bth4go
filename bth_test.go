@@ -3,6 +3,7 @@ package bth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -376,5 +377,147 @@ func TestParseISODuration(t *testing.T) {
 		if _, err := parseISODuration(bad); err == nil {
 			t.Fatalf("expected error for %q", bad)
 		}
+	}
+}
+
+func TestFailureInfoStackOnlyOnPanic(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	normal := failureInfoFromErr(FailureDetailFull, 1, now, errors.New("boom"), "")
+	if normal.Stack != nil {
+		t.Fatalf("expected nil Stack on normal error, got %q", *normal.Stack)
+	}
+	if normal.Message == nil || *normal.Message != "boom" {
+		t.Fatalf("unexpected Message: %v", normal.Message)
+	}
+
+	panicked := failureInfoFromErr(FailureDetailFull, 1, now, &panicError{value: "kaboom"}, "goroutine 1 [running]:\nstack")
+	if panicked.Stack == nil || !strings.Contains(*panicked.Stack, "goroutine 1") {
+		t.Fatalf("expected Stack populated on panic, got %v", panicked.Stack)
+	}
+}
+
+type leaseLossProbeStore struct {
+	spi.ExecutionStore
+	claimReq spi.ClaimRequest
+}
+
+func (s *leaseLossProbeStore) Progress(context.Context, int64, int, *string) (bool, error) {
+	return false, nil
+}
+
+func (s *leaseLossProbeStore) SaveSteps(context.Context, int64, int, map[string]StepResult) (bool, error) {
+	return false, nil
+}
+
+func (s *leaseLossProbeStore) Claim(_ context.Context, req spi.ClaimRequest) ([]spi.TaskRecord, error) {
+	s.claimReq = req
+	return nil, nil
+}
+
+func TestClaimRotatedSplitsSharesAcrossQueues(t *testing.T) {
+	t.Parallel()
+
+	probe := &leaseLossProbeStore{}
+	svc := newTaskProcessorService(
+		nil,
+		&executionSettings{store: probe},
+		[]int{1, 2, 3},
+		nil,
+		nil,
+		1,
+		time.Minute,
+		time.Hour,
+		time.Second,
+		32,
+		newAdmission(),
+		newQueueReservations(),
+		nil,
+		nil,
+	)
+
+	// count >= Q: 10 split across 3 queues -> shares 4, 3, 3, all with Cap=10.
+	if _, err := svc.claimRotated(t.Context(), 10); err != nil {
+		t.Fatalf("claimRotated(10): %v", err)
+	}
+	wantShares := []int{4, 3, 3}
+	if len(probe.claimReq.Grants) != 3 {
+		t.Fatalf("grants len = %d, want 3", len(probe.claimReq.Grants))
+	}
+	for i, g := range probe.claimReq.Grants {
+		if g.Share != wantShares[i] || g.Cap != 10 {
+			t.Fatalf("grant[%d] = %+v, want Share=%d Cap=10", i, g, wantShares[i])
+		}
+	}
+
+	// count < Q: 2 split across 3 queues -> every queue still gets Share=1, Cap=2 so Pass 1 scans all queues.
+	if _, err := svc.claimRotated(t.Context(), 2); err != nil {
+		t.Fatalf("claimRotated(2): %v", err)
+	}
+	for i, g := range probe.claimReq.Grants {
+		if g.Share != 1 || g.Cap != 2 {
+			t.Fatalf("grant[%d] = %+v, want Share=1 Cap=2", i, g)
+		}
+	}
+}
+
+func TestLeaseLossInProgressAndStepCancelsContext(t *testing.T) {
+	t.Parallel()
+
+	for _, op := range []string{"Progress", "ClearProgress", "Step"} {
+		t.Run(op, func(t *testing.T) {
+			tt := MustVoidTaskType("lease-loss-" + op).WithCancelContext()
+			reg := NewProcessorRegistry()
+
+			ctxCanceled := false
+			var opErr error
+			MustRegisterVoid(reg, tt, func(ctx context.Context, tc *TaskContext) error {
+				switch op {
+				case "Progress":
+					opErr = tc.Progress(ctx, "halfway")
+				case "ClearProgress":
+					opErr = tc.ClearProgress(ctx)
+				case "Step":
+					_, opErr = Step(ctx, tc, "s1", func(context.Context) (string, error) {
+						return "ok", nil
+					})
+				}
+				select {
+				case <-ctx.Done():
+					ctxCanceled = true
+				default:
+				}
+				return opErr
+			})
+
+			probe := &leaseLossProbeStore{}
+			settings := &executionSettings{
+				store:         probe,
+				codecs:        NewCodecs(DefaultJSONMapper()),
+				registry:      reg,
+				observer:      newObservers(nil, slog.New(slog.DiscardHandler)),
+				clock:         SystemClock(),
+				status:        newRunnerStatus(SystemClock()),
+				failureDetail: FailureDetailFull,
+				logger:        slog.New(slog.DiscardHandler),
+			}
+			exec := &taskExecution{
+				record:        spi.TaskRecord{ID: 42, Revision: 1, Attempts: 1},
+				view:          NewTaskView(spi.TaskRecord{ID: 42, Revision: 1, Attempts: 1}, "default", tt.Name()),
+				settings:      settings,
+				nanoTime:      monotonicNanos,
+				cancelContext: true,
+				steps:         make(map[string]StepResult),
+			}
+			exec.run(t.Context(), nil)
+
+			if !errors.Is(opErr, ErrLeaseLost) {
+				t.Fatalf("%s err = %v, want ErrLeaseLost", op, opErr)
+			}
+			if !ctxCanceled {
+				t.Fatalf("%s did not cancel processor ctx immediately on lease loss", op)
+			}
+		})
 	}
 }

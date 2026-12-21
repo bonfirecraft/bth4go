@@ -78,7 +78,8 @@ type ExecQueryer interface {
 type Option func(*storeConfig)
 
 type storeConfig struct {
-	clock spi.Clock
+	clock              spi.Clock
+	preparedStatements bool
 }
 
 // WithClock sets the time source used for due times, leases, retention, and key windows.
@@ -88,12 +89,21 @@ func WithClock(clock spi.Clock) Option {
 	}
 }
 
+// WithPreparedStatements enables preparing repeated SQL statements once per batch transaction
+// in EnqueueAll and AckAll instead of re-parsing per row. Default is false.
+func WithPreparedStatements(enabled bool) Option {
+	return func(c *storeConfig) {
+		c.preparedStatements = enabled
+	}
+}
+
 // Store implements spi.FullStore on SQLite (3.45 or newer in WAL mode) via database/sql.
 type Store struct {
-	db        *sql.DB
-	clock     spi.Clock
-	writeMu   sync.Mutex
-	namespace string
+	db                 *sql.DB
+	clock              spi.Clock
+	preparedStatements bool
+	writeMu            sync.Mutex
+	namespace          string
 
 	meta     string
 	queue    string
@@ -151,15 +161,16 @@ func NewStore(db *sql.DB, namespace string, opts ...Option) (*Store, error) {
 		" lease_until = NULL, data = CASE WHEN ?5 <> 0 THEN data ELSE NULL END," + keyReleaseSQL + fenceSQL
 
 	return &Store{
-		db:        db,
-		clock:     cfg.clock,
-		namespace: namespace,
-		meta:      namespace + "_meta",
-		queue:     namespace + "_queue",
-		typeTbl:   namespace + "_type",
-		runner:    namespace + "_worker",
-		task:      taskTbl,
-		schedule:  namespace + "_schedule",
+		db:                 db,
+		clock:              cfg.clock,
+		preparedStatements: cfg.preparedStatements,
+		namespace:          namespace,
+		meta:               namespace + "_meta",
+		queue:              namespace + "_queue",
+		typeTbl:            namespace + "_type",
+		runner:             namespace + "_worker",
+		task:               taskTbl,
+		schedule:           namespace + "_schedule",
 
 		insertSQL: "INSERT INTO " + taskTbl +
 			" (id, revision, queue_id, type_id, payload_version, state, attempts, max_attempts, created," +
@@ -701,6 +712,14 @@ func wrapErr(err error) error {
 
 func execRows(ctx context.Context, eq ExecQueryer, query string, args ...any) (int64, error) {
 	res, err := eq.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func stmtExecRows(ctx context.Context, stmt *sql.Stmt, args ...any) (int64, error) {
+	res, err := stmt.ExecContext(ctx, args...)
 	if err != nil {
 		return 0, err
 	}

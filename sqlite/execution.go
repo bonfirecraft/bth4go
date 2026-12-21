@@ -67,6 +67,20 @@ func (s *Store) enqueueAllOn(ctx context.Context, exec ExecQueryer, tasks []spi.
 		return nil, err
 	}
 
+	var insertStmt *sql.Stmt
+	if s.preparedStatements && len(tasks) > 1 {
+		if preparer, ok := exec.(interface {
+			PrepareContext(context.Context, string) (*sql.Stmt, error)
+		}); ok {
+			var err error
+			insertStmt, err = preparer.PrepareContext(ctx, s.insertSQL)
+			if err != nil {
+				return nil, err
+			}
+			defer insertStmt.Close()
+		}
+	}
+
 	outcomes := make([]spi.EnqueueOutcome, 0, len(tasks))
 	for _, t := range tasks {
 		headers, err := spi.EncodeHeaders(t.Headers)
@@ -85,7 +99,12 @@ func (s *Store) enqueueAllOn(ctx context.Context, exec ExecQueryer, tasks []spi.
 					return nil, err
 				}
 			}
-			n, err := execRows(ctx, exec, s.insertSQL, args...)
+			var n int64
+			if insertStmt != nil {
+				n, err = stmtExecRows(ctx, insertStmt, args...)
+			} else {
+				n, err = execRows(ctx, exec, s.insertSQL, args...)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -607,12 +626,63 @@ func (s *Store) AckAll(ctx context.Context, leases []spi.LeaseRef, keep, keepPay
 	out := make([]bool, 0, len(leases))
 	err := s.inTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		now := s.nowMillis()
-		for _, ref := range leases {
-			ok, err := s.ackStatement(ctx, conn, now, ref.ID, ref.Revision, keep, keepPayload)
+		if !s.preparedStatements || len(leases) <= 1 {
+			for _, ref := range leases {
+				ok, err := s.ackStatement(ctx, conn, now, ref.ID, ref.Revision, keep, keepPayload)
+				if err != nil {
+					return err
+				}
+				out = append(out, ok)
+			}
+			return nil
+		}
+		if keep {
+			keepStmt, err := conn.PrepareContext(ctx, s.ackKeepSQL)
 			if err != nil {
 				return err
 			}
-			out = append(out, ok)
+			defer keepStmt.Close()
+			keepPayloadInt := boolInt(keepPayload)
+			for _, ref := range leases {
+				n, err := stmtExecRows(ctx, keepStmt, now, ref.ID, ref.Revision, keepPayloadInt)
+				if err != nil {
+					return err
+				}
+				out = append(out, n == 1)
+			}
+			return nil
+		}
+		delStmt, err := conn.PrepareContext(ctx, s.ackDeleteSQL)
+		if err != nil {
+			return err
+		}
+		defer delStmt.Close()
+		var keyOnlyStmt *sql.Stmt
+		defer func() {
+			if keyOnlyStmt != nil {
+				_ = keyOnlyStmt.Close()
+			}
+		}()
+		for _, ref := range leases {
+			n, err := stmtExecRows(ctx, delStmt, ref.ID, ref.Revision)
+			if err != nil {
+				return err
+			}
+			if n == 1 {
+				out = append(out, true)
+				continue
+			}
+			if keyOnlyStmt == nil {
+				keyOnlyStmt, err = conn.PrepareContext(ctx, s.ackKeyOnlySQL)
+				if err != nil {
+					return err
+				}
+			}
+			n, err = stmtExecRows(ctx, keyOnlyStmt, now, ref.ID, ref.Revision)
+			if err != nil {
+				return err
+			}
+			out = append(out, n == 1)
 		}
 		return nil
 	})

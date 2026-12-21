@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -410,6 +411,11 @@ func (s *Store) Claim(ctx context.Context, req spi.ClaimRequest) ([]spi.TaskReco
 
 	if len(unreadable) > 0 {
 		if _, err := s.db.Exec(ctx, s.endLeasesSQL, unreadable, req.RunnerID); err != nil {
+			if len(result) > 0 {
+				slog.Default().WarnContext(ctx, "failed to end leases for unreadable tasks; returning already-leased readable tasks",
+					"namespace", s.namespace, "unreadable_count", len(unreadable), "leased_count", len(result), "err", err)
+				return result, nil
+			}
 			return nil, wrapErr(err)
 		}
 	}

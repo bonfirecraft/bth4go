@@ -127,6 +127,14 @@ runnerReg, err := bthotel.BindRunner(meter, runner)
 adminReg, err := bthotel.BindAdmin(meter, runner.Admin())
 ```
 
+## Container Deployments (`tzdata`)
+
+Recurring schedules that use IANA time zones (such as `Asia/Kolkata` or `Europe/Berlin`) load zone rules via `time.LoadLocation`. In minimal containers (`FROM scratch`, distroless, or Alpine without `/usr/share/zoneinfo`), either install the OS `tzdata` package or embed Go's zone database in your `main` package:
+
+```go
+import _ "time/tzdata"
+```
+
 ## Documentation
 
 - [docs/go-differences.md](docs/go-differences.md) — Wire compatibility and Go-specific API differences from `bth4j` v5.0.2.

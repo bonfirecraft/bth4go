@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/metrics"
 	"strconv"
@@ -195,7 +196,6 @@ type adjustableSemaphore struct {
 func newAdjustableSemaphore(permits int) *adjustableSemaphore {
 	return &adjustableSemaphore{
 		permits: permits,
-		notify:  make(chan struct{}),
 	}
 }
 
@@ -225,6 +225,9 @@ func (s *adjustableSemaphore) tryAcquire(ctx context.Context, wait time.Duration
 			s.mu.Unlock()
 			return true
 		}
+		if s.notify == nil {
+			s.notify = make(chan struct{})
+		}
 		ch := s.notify
 		s.mu.Unlock()
 
@@ -244,9 +247,9 @@ func (s *adjustableSemaphore) release(n int) {
 	}
 	s.mu.Lock()
 	s.permits += n
-	if s.permits > 0 {
+	if s.permits > 0 && s.notify != nil {
 		close(s.notify)
-		s.notify = make(chan struct{})
+		s.notify = nil
 	}
 	s.mu.Unlock()
 }
@@ -625,6 +628,10 @@ func (c *resourceController) claimed(reserved, claimed int, now int64) {
 }
 
 func (c *resourceController) tick(sample ResourceSample, occupied, active int, now int64) controllerDecision {
+	return c.tickControlled(sample, occupied, active, true, now)
+}
+
+func (c *resourceController) tickControlled(sample ResourceSample, occupied, active int, allowProbe bool, now int64) controllerDecision {
 	validCPU := c.cpu.update(sample.CPU, now)
 	validHeap := c.heap.update(sample.Heap, now)
 	validSystem := c.system == nil || c.system.update(sample.System, now)
@@ -683,7 +690,7 @@ func (c *resourceController) tick(sample ResourceSample, occupied, active int, n
 				c.demandUsed = true
 				return c.grow(1, "near resource targets")
 			}
-		} else if c.below(sample, 0.05) && readyTime(c.probe, now, 5*controllerSecond) {
+		} else if allowProbe && c.below(sample, 0.05) && readyTime(c.probe, now, 5*controllerSecond) {
 			c.probe = setTime(now)
 			return c.grow(1, "demand probe")
 		}
@@ -714,6 +721,8 @@ func (c *resourceController) percentReduction(percent int) int {
 
 func (c *resourceController) reduce(value int, reason string) controllerDecision {
 	c.limit = value
+	c.demand = optionalTime{}
+	c.demandUsed = false
 	return c.decision(reason)
 }
 
@@ -773,7 +782,7 @@ func NewAdaptiveExecutor(settings Concurrency, onIssue func(detail string), logg
 	if !settings.adaptive {
 		return nil, btherr.Configuration("adaptive concurrency settings are required")
 	}
-	return newAdaptiveExecutor(settings, newOSResourceSampler(settings.memorySignal), monotonicNanos, true, onIssue, logger), nil
+	return newAdaptiveExecutor(settings, newOSResourceSampler(settings.memorySignal, monotonicNanos()), monotonicNanos, true, onIssue, logger), nil
 }
 
 func newAdaptiveExecutor(
@@ -837,9 +846,11 @@ func (e *AdaptiveExecutor) adjustThreadCount() {
 	now := e.nanoTime()
 	sample := e.sampler.Sample(now)
 	old := int(e.maxConcurrent.Load())
-	// Slots held back by the in-flight bound count as occupied.
+	// Slots held back by the in-flight bound count as occupied; hold demand probing while the
+	// in-flight bound is completely exhausted by slow outcome writes.
 	occupied := old - e.gate.usable()
-	decision := e.controller.tick(sample, occupied, e.ActiveCount(), now)
+	allowProbe := e.gate.availableInFlight() > 0
+	decision := e.controller.tickControlled(sample, occupied, e.ActiveCount(), allowProbe, now)
 	for _, sig := range decision.unavailable {
 		detail := "The " + sig + " reading is unavailable: adaptive concurrency cannot grow and decays to its minimum while it lasts"
 		e.logger.Warn(detail)
@@ -958,23 +969,66 @@ func (w *sampleWindow) lowest(value float64, now int64) float64 {
 	return low
 }
 
+type cpuSamplerSource int
+
+const (
+	cpuSourceNone cpuSamplerSource = iota
+	cpuSourceCgroupV2
+	cpuSourceCgroupV1
+	cpuSourceProcStat
+	cpuSourceRuntimeMetrics
+)
+
 type osResourceSampler struct {
-	signal       MemorySignal
-	mu           sync.Mutex
-	hasCPU       bool
-	prevTotal    uint64
-	prevIdle     uint64
-	heapWindow   sampleWindow
-	systemWindow sampleWindow
+	signal          MemorySignal
+	cgroupRoot      string
+	procSelfCgroup  string
+	procStatPath    string
+	procMeminfoPath string
+	readRuntimeCPU  func() (totalSec, idleSec float64, ok bool)
+
+	mu                sync.Mutex
+	cpuSource         cpuSamplerSource
+	prevCPUSec        float64
+	prevCPUNanos      int64
+	prevTotal         uint64
+	prevIdle          uint64
+	prevRuntimeTotal  float64
+	prevRuntimeIdle   float64
+	lastRuntimeCPU    float64
+	hasLastRuntimeCPU bool
+	heapWindow        sampleWindow
+	systemWindow      sampleWindow
 }
 
-func newOSResourceSampler(signal MemorySignal) *osResourceSampler {
-	s := &osResourceSampler{signal: signal}
-	if total, idle, ok := readLinuxCPUStat(); ok {
-		s.hasCPU = true
-		s.prevTotal = total
-		s.prevIdle = idle
+func newOSResourceSampler(signal MemorySignal, nowNanos int64) *osResourceSampler {
+	return newOSResourceSamplerWithPaths(
+		signal,
+		"/sys/fs/cgroup",
+		"/proc/self/cgroup",
+		"/proc/stat",
+		"/proc/meminfo",
+		readRuntimeCPUTimes,
+		nowNanos,
+	)
+}
+
+func newOSResourceSamplerWithPaths(
+	signal MemorySignal,
+	cgroupRoot, procSelfCgroup, procStatPath, procMeminfoPath string,
+	readRuntimeCPU func() (totalSec, idleSec float64, ok bool),
+	nowNanos int64,
+) *osResourceSampler {
+	s := &osResourceSampler{
+		signal:          signal,
+		cgroupRoot:      cgroupRoot,
+		procSelfCgroup:  procSelfCgroup,
+		procStatPath:    procStatPath,
+		procMeminfoPath: procMeminfoPath,
+		readRuntimeCPU:  readRuntimeCPU,
 	}
+	// Prime the baseline sample so the first monitor tick can compute a delta.
+	_ = s.sampleCPU(nowNanos)
 	return s
 }
 
@@ -982,44 +1036,402 @@ func (s *osResourceSampler) Sample(nowNanos int64) ResourceSample {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cpuVal := s.sampleCPU()
+	cpuVal := s.sampleCPU(nowNanos)
 	heapVal := s.heapWindow.lowest(readGoHeapUsage(), nowNanos)
 	sysVal := math.NaN()
 	if s.signal == MemorySignalHeapAndSystem {
-		sysVal = s.systemWindow.lowest(readLinuxSystemMemory(), nowNanos)
+		sysVal = s.systemWindow.lowest(s.sampleSystemMemory(), nowNanos)
 	}
 	return ResourceSample{CPU: cpuVal, Heap: heapVal, System: sysVal}
 }
 
-func (s *osResourceSampler) sampleCPU() float64 {
-	total, idle, ok := readLinuxCPUStat()
-	if !ok {
-		return math.NaN()
+func (s *osResourceSampler) sampleCPU(nowNanos int64) float64 {
+	if usageSec, cores, ok := s.readCgroupV2CPU(); ok {
+		return s.deltaCPUUsage(cpuSourceCgroupV2, usageSec, cores, nowNanos)
 	}
-	if !s.hasCPU {
-		s.hasCPU = true
+	if usageSec, cores, ok := s.readCgroupV1CPU(); ok {
+		return s.deltaCPUUsage(cpuSourceCgroupV1, usageSec, cores, nowNanos)
+	}
+	if total, idle, ok := readLinuxCPUStat(s.procStatPath); ok {
+		if s.cpuSource != cpuSourceProcStat {
+			s.cpuSource = cpuSourceProcStat
+			s.prevTotal = total
+			s.prevIdle = idle
+			return math.NaN()
+		}
+		if total <= s.prevTotal {
+			return math.NaN()
+		}
+		deltaTotal := total - s.prevTotal
+		var deltaIdle uint64
+		if idle >= s.prevIdle {
+			deltaIdle = idle - s.prevIdle
+		}
 		s.prevTotal = total
 		s.prevIdle = idle
+		if deltaIdle > deltaTotal {
+			deltaIdle = deltaTotal
+		}
+		usage := float64(deltaTotal-deltaIdle) / float64(deltaTotal)
+		if !validSignal(usage) {
+			return math.NaN()
+		}
+		return usage
+	}
+	if s.readRuntimeCPU != nil {
+		if totalSec, idleSec, ok := s.readRuntimeCPU(); ok {
+			if s.cpuSource != cpuSourceRuntimeMetrics {
+				s.cpuSource = cpuSourceRuntimeMetrics
+				s.prevRuntimeTotal = totalSec
+				s.prevRuntimeIdle = idleSec
+				s.hasLastRuntimeCPU = false
+				return math.NaN()
+			}
+			deltaTotal := totalSec - s.prevRuntimeTotal
+			deltaIdle := idleSec - s.prevRuntimeIdle
+			if deltaTotal == 0 {
+				// Go updates /cpu/classes/* counters on GC cycles; reuse the last computed ratio between cycles.
+				if s.hasLastRuntimeCPU {
+					return s.lastRuntimeCPU
+				}
+				return math.NaN()
+			}
+			s.prevRuntimeTotal = totalSec
+			s.prevRuntimeIdle = idleSec
+			if deltaTotal < 0 || deltaIdle < 0 {
+				return math.NaN()
+			}
+			if deltaIdle > deltaTotal {
+				deltaIdle = deltaTotal
+			}
+			usage := clamp01((deltaTotal - deltaIdle) / deltaTotal)
+			if validSignal(usage) {
+				s.lastRuntimeCPU = usage
+				s.hasLastRuntimeCPU = true
+			}
+			return usage
+		}
+	}
+	return math.NaN()
+}
+
+func (s *osResourceSampler) deltaCPUUsage(src cpuSamplerSource, usageSec, cores float64, nowNanos int64) float64 {
+	if s.cpuSource != src {
+		s.cpuSource = src
+		s.prevCPUSec = usageSec
+		s.prevCPUNanos = nowNanos
 		return math.NaN()
 	}
-	if total <= s.prevTotal {
+	if nowNanos <= s.prevCPUNanos || cores <= 0 {
 		return math.NaN()
 	}
-	deltaTotal := total - s.prevTotal
-	var deltaIdle uint64
-	if idle >= s.prevIdle {
-		deltaIdle = idle - s.prevIdle
-	}
-	s.prevTotal = total
-	s.prevIdle = idle
-	if deltaIdle > deltaTotal {
-		deltaIdle = deltaTotal
-	}
-	usage := float64(deltaTotal-deltaIdle) / float64(deltaTotal)
-	if !validSignal(usage) {
+	deltaCPU := usageSec - s.prevCPUSec
+	deltaWall := float64(nowNanos-s.prevCPUNanos) / float64(time.Second)
+	s.prevCPUSec = usageSec
+	s.prevCPUNanos = nowNanos
+	if deltaCPU < 0 || deltaWall <= 0 {
 		return math.NaN()
 	}
-	return usage
+	return clamp01(deltaCPU / (cores * deltaWall))
+}
+
+func (s *osResourceSampler) sampleSystemMemory() float64 {
+	if ratio, ok := s.readCgroupV2Memory(); ok {
+		return ratio
+	}
+	if ratio, ok := s.readCgroupV1Memory(); ok {
+		return ratio
+	}
+	return readLinuxSystemMemory(s.procMeminfoPath)
+}
+
+func clamp01(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return math.NaN()
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func readRuntimeCPUTimes() (totalSec, idleSec float64, ok bool) {
+	samples := []metrics.Sample{
+		{Name: "/cpu/classes/total:cpu-seconds"},
+		{Name: "/cpu/classes/idle:cpu-seconds"},
+	}
+	metrics.Read(samples)
+	if samples[0].Value.Kind() != metrics.KindFloat64 || samples[1].Value.Kind() != metrics.KindFloat64 {
+		return 0, 0, false
+	}
+	total := samples[0].Value.Float64()
+	idle := samples[1].Value.Float64()
+	if math.IsNaN(total) || math.IsInf(total, 0) || total < 0 ||
+		math.IsNaN(idle) || math.IsInf(idle, 0) || idle < 0 {
+		return 0, 0, false
+	}
+	return total, idle, true
+}
+
+func parseCgroupPaths(procSelfCgroup string) (v2Rel string, hasV2 bool, v1 map[string]string) {
+	v1 = make(map[string]string)
+	f, err := os.Open(procSelfCgroup)
+	if err != nil {
+		return "", false, v1
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		if parts[0] == "0" && parts[1] == "" {
+			v2Rel = parts[2]
+			hasV2 = true
+			continue
+		}
+		if parts[1] == "" {
+			continue
+		}
+		v1[parts[1]] = parts[2]
+		for sub := range strings.SplitSeq(parts[1], ",") {
+			if sub != "" {
+				if _, exists := v1[sub]; !exists {
+					v1[sub] = parts[2]
+				}
+			}
+		}
+	}
+	return v2Rel, hasV2, v1
+}
+
+func joinCgroupDir(root, rel string) string {
+	cleanRoot := filepath.Clean(root)
+	trimmed := strings.TrimLeft(rel, "/")
+	if trimmed == "" {
+		return cleanRoot
+	}
+	joined := filepath.Clean(filepath.Join(cleanRoot, trimmed))
+	if joined != cleanRoot && !strings.HasPrefix(joined, cleanRoot+string(filepath.Separator)) {
+		return cleanRoot
+	}
+	return joined
+}
+
+func cgroupAncestors(dir, root string) []string {
+	cleanRoot := filepath.Clean(root)
+	cur := filepath.Clean(dir)
+	var out []string
+	for {
+		out = append(out, cur)
+		if cur == cleanRoot {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || (!strings.HasPrefix(parent, cleanRoot+string(filepath.Separator)) && parent != cleanRoot) {
+			break
+		}
+		cur = parent
+	}
+	return out
+}
+
+func (s *osResourceSampler) cgroupV2Dir() string {
+	v2Rel, hasV2, _ := parseCgroupPaths(s.procSelfCgroup)
+	if hasV2 {
+		return joinCgroupDir(s.cgroupRoot, v2Rel)
+	}
+	return filepath.Clean(s.cgroupRoot)
+}
+
+func (s *osResourceSampler) readCgroupV2CPU() (usageSec, cores float64, ok bool) {
+	if s.cgroupRoot == "" {
+		return 0, 0, false
+	}
+	for _, dir := range cgroupAncestors(s.cgroupV2Dir(), s.cgroupRoot) {
+		quotaCores, finite := readCgroupV2CPUMax(filepath.Join(dir, "cpu.max"))
+		if !finite {
+			continue
+		}
+		usec, hasStat := readCgroupV2CPUUsageUsec(filepath.Join(dir, "cpu.stat"))
+		if !hasStat {
+			continue
+		}
+		return float64(usec) / 1e6, quotaCores, true
+	}
+	return 0, 0, false
+}
+
+func readCgroupV2CPUMax(path string) (float64, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) < 2 || fields[0] == "max" {
+		return 0, false
+	}
+	quota, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil || quota <= 0 {
+		return 0, false
+	}
+	period, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || period <= 0 {
+		return 0, false
+	}
+	return float64(quota) / float64(period), true
+}
+
+func readCgroupV2CPUUsageUsec(path string) (uint64, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) >= 2 && fields[0] == "usage_usec" {
+			v, err := strconv.ParseUint(fields[1], 10, 64)
+			if err != nil {
+				return 0, false
+			}
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+func (s *osResourceSampler) readCgroupV2Memory() (float64, bool) {
+	if s.cgroupRoot == "" {
+		return math.NaN(), false
+	}
+	for _, dir := range cgroupAncestors(s.cgroupV2Dir(), s.cgroupRoot) {
+		limit, finite := readUintFile(filepath.Join(dir, "memory.max"))
+		if !finite || limit == 0 {
+			continue
+		}
+		current, ok := readUintFile(filepath.Join(dir, "memory.current"))
+		if !ok {
+			continue
+		}
+		return clamp01(float64(current) / float64(limit)), true
+	}
+	return math.NaN(), false
+}
+
+func (s *osResourceSampler) findCgroupV1SubsysDir(subsys string, v1 map[string]string) (dir, root string, ok bool) {
+	candidates := []string{subsys}
+	if subsys == "cpu" || subsys == "cpuacct" {
+		candidates = []string{"cpu,cpuacct", "cpuacct,cpu", subsys}
+	}
+	for _, mount := range candidates {
+		mountRoot := filepath.Join(s.cgroupRoot, mount)
+		if info, err := os.Stat(mountRoot); err == nil && info.IsDir() {
+			rel := v1[mount]
+			if rel == "" {
+				rel = v1[subsys]
+			}
+			return joinCgroupDir(mountRoot, rel), filepath.Clean(mountRoot), true
+		}
+	}
+	return "", "", false
+}
+
+func (s *osResourceSampler) readCgroupV1CPU() (usageSec, cores float64, ok bool) {
+	if s.cgroupRoot == "" {
+		return 0, 0, false
+	}
+	_, _, v1 := parseCgroupPaths(s.procSelfCgroup)
+	cpuDir, cpuRoot, okCPU := s.findCgroupV1SubsysDir("cpu", v1)
+	acctDir, acctRoot, okAcct := s.findCgroupV1SubsysDir("cpuacct", v1)
+	if !okCPU || !okAcct {
+		return 0, 0, false
+	}
+	cpuAnc := cgroupAncestors(cpuDir, cpuRoot)
+	acctAnc := cgroupAncestors(acctDir, acctRoot)
+	for i, dir := range cpuAnc {
+		quota, okQ := readInt64File(filepath.Join(dir, "cpu.cfs_quota_us"))
+		period, okP := readInt64File(filepath.Join(dir, "cpu.cfs_period_us"))
+		if !okQ || !okP || quota <= 0 || period <= 0 {
+			continue
+		}
+		statDir := acctDir
+		if i < len(acctAnc) {
+			statDir = acctAnc[i]
+		}
+		usageNs, okU := readUintFile(filepath.Join(statDir, "cpuacct.usage"))
+		if !okU {
+			continue
+		}
+		return float64(usageNs) / 1e9, float64(quota) / float64(period), true
+	}
+	return 0, 0, false
+}
+
+func (s *osResourceSampler) readCgroupV1Memory() (float64, bool) {
+	if s.cgroupRoot == "" {
+		return math.NaN(), false
+	}
+	_, _, v1 := parseCgroupPaths(s.procSelfCgroup)
+	memDir, memRoot, okMem := s.findCgroupV1SubsysDir("memory", v1)
+	if !okMem {
+		return math.NaN(), false
+	}
+	// Cgroup v1 reports an effectively unbounded value near math.MaxInt64 when no limit is set.
+	const maxFiniteV1Memory = uint64(1) << 60
+	for _, dir := range cgroupAncestors(memDir, memRoot) {
+		limit, okL := readUintFile(filepath.Join(dir, "memory.limit_in_bytes"))
+		if !okL || limit == 0 || limit >= maxFiniteV1Memory {
+			continue
+		}
+		usage, okU := readUintFile(filepath.Join(dir, "memory.usage_in_bytes"))
+		if !okU {
+			continue
+		}
+		return clamp01(float64(usage) / float64(limit)), true
+	}
+	return math.NaN(), false
+}
+
+func readUintFile(path string) (uint64, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" || text == "max" {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func readInt64File(path string) (int64, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" || text == "max" {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 func readGoHeapUsage() float64 {
@@ -1070,8 +1482,11 @@ func readGoHeapUsage() float64 {
 	return math.NaN()
 }
 
-func readLinuxCPUStat() (total, idle uint64, ok bool) {
-	f, err := os.Open("/proc/stat")
+func readLinuxCPUStat(path string) (total, idle uint64, ok bool) {
+	if path == "" {
+		return 0, 0, false
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return 0, 0, false
 	}
@@ -1099,8 +1514,11 @@ func readLinuxCPUStat() (total, idle uint64, ok bool) {
 	return total, idle, true
 }
 
-func readLinuxSystemMemory() float64 {
-	f, err := os.Open("/proc/meminfo")
+func readLinuxSystemMemory(path string) float64 {
+	if path == "" {
+		return math.NaN()
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return math.NaN()
 	}

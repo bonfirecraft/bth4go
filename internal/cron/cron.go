@@ -418,6 +418,9 @@ func parseField(spec string, minVal, maxVal int, names map[string]int, isDow boo
 			if err != nil {
 				return 0, err
 			}
+			if isDow && end == 0 && start >= 1 && start <= 6 {
+				end = 7
+			}
 			if start > end {
 				return 0, fmt.Errorf("range start %d exceeds end %d", start, end)
 			}
@@ -428,6 +431,9 @@ func parseField(spec string, minVal, maxVal int, names map[string]int, isDow boo
 			}
 			start = v
 			if hasStep {
+				if isDow && start == 7 {
+					start = 0
+				}
 				end = maxVal
 				if isDow {
 					end = 6
@@ -486,7 +492,7 @@ func (p *parsedCron) nextMatch(local time.Time) (time.Time, bool) {
 		cand = cand.Add(time.Minute)
 	}
 
-	maxYear := cand.Year() + 28
+	maxYear := cand.Year() + 40
 	year := cand.Year()
 	month := int(cand.Month())
 	day := cand.Day()

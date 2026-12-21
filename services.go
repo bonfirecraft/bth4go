@@ -311,13 +311,26 @@ func (s *taskProcessorService) giveBack(ctx context.Context, tasks []spi.TaskRec
 func (s *taskProcessorService) claimRotated(ctx context.Context, count int) ([]spi.TaskRecord, error) {
 	rotated := s.rotatedQueues()
 	seen := make(map[int]struct{}, len(rotated))
-	grants := make([]spi.QueueGrant, 0, len(rotated))
+	unique := make([]int, 0, len(rotated))
 	for _, q := range rotated {
 		if _, ok := seen[q]; ok {
 			continue
 		}
 		seen[q] = struct{}{}
-		grants = append(grants, spi.QueueGrant{QueueID: q, Share: count, Cap: count})
+		unique = append(unique, q)
+	}
+	n := len(unique)
+	base := count / n
+	rem := count % n
+	grants := make([]spi.QueueGrant, n)
+	for i, q := range unique {
+		share := base
+		if i < rem {
+			share++
+		}
+		// Keep every queue's share >= 1 so Pass 1 scans all queues even when count < n,
+		// while Cap = count lets Pass 2 refill up to count from whichever queues have work.
+		grants[i] = spi.QueueGrant{QueueID: q, Share: max(1, share), Cap: count}
 	}
 	return s.settings.store.Claim(ctx, spi.ClaimRequest{
 		Grants:       grants,
