@@ -408,7 +408,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
 	default:
-		s.rejectOverloaded(w, rc, unreadBody)
+		s.rejectOverloaded(w, r, rc, unreadBody)
 		return
 	}
 
@@ -418,10 +418,22 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		responseCtrl:   rc,
 	}
 	if unreadBody {
-		// Prevent net/http from trying to drain an unread body mid-WriteHeader (even for >2 KiB responses).
-		rec.Header().Set("Connection", "close")
+		// Prevent HTTP/1 net/http from draining an unread body mid-WriteHeader; skip on HTTP/2
+		// where Connection: close triggers a connection-wide GOAWAY shutdown.
+		setCloseOnHTTP1(rec, r)
 	}
 	var actor *actorInfo
+
+	// Registered first so response write deadline and unread-body read deadline cleanup still run
+	// even if audit logging panics.
+	defer func() {
+		rec.armWrite()
+		if unreadBody {
+			// Expire the read deadline so net/http's finishRequest() -> reqBody.Close() fails
+			// immediately instead of blocking forever on an unread client body.
+			_ = rc.SetReadDeadline(time.Unix(1, 0))
+		}
+	}()
 
 	defer func() {
 		if actor != nil {
@@ -433,13 +445,6 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			s.securityLog(r.Context(), fmt.Sprintf(
 				"Admin action %s %s by %s (%s) from %s answered %d",
 				r.Method, auditedRoute(rawPath), actor.user, actor.role.String(), clientText, code))
-		}
-		// Arm write deadline before returning so any net/http response flush is also bounded.
-		rec.armWrite()
-		if unreadBody {
-			// Expire the read deadline so net/http's finishRequest() -> reqBody.Close() fails
-			// immediately instead of blocking forever on an unread client body.
-			_ = rc.SetReadDeadline(time.Unix(1, 0))
 		}
 	}()
 
@@ -471,7 +476,7 @@ func (s *Server) readBoundedBody(w http.ResponseWriter, r *http.Request, rc *htt
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
 	default:
-		s.rejectOverloaded(w, rc, true)
+		s.rejectOverloaded(w, r, rc, true)
 		return nil, false
 	}
 
@@ -489,7 +494,7 @@ func (s *Server) readBoundedBody(w http.ResponseWriter, r *http.Request, rc *htt
 			return nil, false
 		}
 		setCommonSecurityHeaders(w.Header())
-		w.Header().Set("Connection", "close")
+		setCloseOnHTTP1(w, r)
 		_ = rc.SetWriteDeadline(time.Now().Add(s.clientTimeout))
 		writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "request body read timeout"})
 		_ = rc.SetReadDeadline(time.Unix(1, 0))
@@ -501,22 +506,28 @@ func (s *Server) readBoundedBody(w http.ResponseWriter, r *http.Request, rc *htt
 	return rawBody, true
 }
 
+func setCloseOnHTTP1(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor < 2 {
+		w.Header().Set("Connection", "close")
+	}
+}
+
 func (s *Server) rejectTooLarge(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) {
 	setCommonSecurityHeaders(w.Header())
 	s.applyCORS(w, r)
-	w.Header().Set("Connection", "close")
+	setCloseOnHTTP1(w, r)
 	_ = rc.SetWriteDeadline(time.Now().Add(s.clientTimeout))
 	writeJSON(w, http.StatusBadRequest, map[string]any{"error": "request body too large"})
 	_ = rc.SetReadDeadline(time.Unix(1, 0))
 }
 
-func (s *Server) rejectOverloaded(w http.ResponseWriter, rc *http.ResponseController, unreadBody bool) {
+func (s *Server) rejectOverloaded(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, unreadBody bool) {
 	if conn, _, err := rc.Hijack(); err == nil {
 		_ = conn.Close()
 		return
 	}
 	if unreadBody {
-		w.Header().Set("Connection", "close")
+		setCloseOnHTTP1(w, r)
 	}
 	_ = rc.SetWriteDeadline(time.Now().Add(s.clientTimeout))
 	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "too many concurrent requests"})

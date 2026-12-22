@@ -2079,7 +2079,7 @@ func TestAuditHardeningBodyDrainSlowPostAndAuth(t *testing.T) {
 			WithBind("127.0.0.1", 0),
 			WithUser("alice", "s3cret", RoleAdmin),
 			WithBearerToken("ops", token, RoleAdmin),
-			WithClientTimeout(400*time.Millisecond),
+			WithClientTimeout(2*time.Second),
 			WithMaxConcurrentRequests(2),
 			WithLogger(slog.New(slog.DiscardHandler)),
 			WithAuditLogger(slog.New(slog.DiscardHandler)),
@@ -2104,11 +2104,17 @@ func TestAuditHardeningBodyDrainSlowPostAndAuth(t *testing.T) {
 			_, _ = io.WriteString(conn, "POST "+path+" HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{\"user\":")
 		}
 
-		// Give the slow connections a moment to enter readBoundedBody.
-		time.Sleep(30 * time.Millisecond)
+		// Wait deterministically until loginBodySem is saturated.
+		satDeadline := time.Now().Add(2 * time.Second)
+		for len(srv.loginBodySem) < cap(srv.loginBodySem) {
+			if time.Now().After(satDeadline) {
+				t.Fatalf("loginBodySem did not saturate: %d/%d", len(srv.loginBodySem), cap(srv.loginBodySem))
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
 
-		// Authenticated GET and authenticated POST must both succeed immediately (< 150ms, well below 400ms clientTimeout).
-		client := &http.Client{Timeout: 2 * time.Second}
+		// Authenticated GET and authenticated POST must both succeed well below the 2s clientTimeout.
+		client := &http.Client{Timeout: 3 * time.Second}
 		start := time.Now()
 		getReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+srv.Addr()+"/api/v1/queues", nil)
 		getReq.Header.Set("Authorization", "Bearer "+token)
@@ -2132,7 +2138,7 @@ func TestAuditHardeningBodyDrainSlowPostAndAuth(t *testing.T) {
 		if postRes.StatusCode != http.StatusOK {
 			t.Fatalf("authenticated POST status = %d, want 200", postRes.StatusCode)
 		}
-		if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
+		if elapsed := time.Since(start); elapsed >= time.Second {
 			t.Fatalf("authenticated requests took %v (expected immediate completion despite slow POSTs)", elapsed)
 		}
 
@@ -2149,8 +2155,56 @@ func TestAuditHardeningBodyDrainSlowPostAndAuth(t *testing.T) {
 		if !strings.HasPrefix(string(raw), "HTTP/1.1 401 ") {
 			t.Fatalf("unauth protected slow POST response = %q, want 401", string(raw))
 		}
-		if elapsed := time.Since(unauthStart); elapsed >= 300*time.Millisecond {
+		if elapsed := time.Since(unauthStart); elapsed >= time.Second {
 			t.Fatalf("unauth protected slow POST waited %v for body instead of immediate 401", elapsed)
+		}
+	})
+
+	t.Run("Connection close is omitted on HTTP/2 responses", func(t *testing.T) {
+		ops := newFakeAdminOps()
+		srv, err := NewServer(ops,
+			WithUser("alice", "s3cret", RoleAdmin),
+			WithLogger(slog.New(slog.DiscardHandler)),
+			WithAuditLogger(slog.New(slog.DiscardHandler)),
+		)
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+
+		for _, protoMajor := range []int{1, 2} {
+			// Unread body on unauthenticated POST -> 401.
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/1/retry", strings.NewReader(`{"revision":"1"}`))
+			req.ProtoMajor = protoMajor
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			srv.serveHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("HTTP/%d unauth POST status = %d, want 401", protoMajor, rec.Code)
+			}
+			gotConn := rec.Header().Get("Connection")
+			if protoMajor == 1 && gotConn != "close" {
+				t.Fatalf("HTTP/1 unauth POST Connection = %q, want close", gotConn)
+			}
+			if protoMajor == 2 && gotConn != "" {
+				t.Fatalf("HTTP/2 unauth POST Connection = %q, want empty", gotConn)
+			}
+
+			// Declared oversized body -> 400.
+			bigReq := httptest.NewRequest(http.MethodPost, "/api/v1/session", strings.NewReader("x"))
+			bigReq.ProtoMajor = protoMajor
+			bigReq.ContentLength = maxBodyBytes + 1
+			bigRec := httptest.NewRecorder()
+			srv.serveHTTP(bigRec, bigReq)
+			if bigRec.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP/%d oversized POST status = %d, want 400", protoMajor, bigRec.Code)
+			}
+			gotBigConn := bigRec.Header().Get("Connection")
+			if protoMajor == 1 && gotBigConn != "close" {
+				t.Fatalf("HTTP/1 oversized POST Connection = %q, want close", gotBigConn)
+			}
+			if protoMajor == 2 && gotBigConn != "" {
+				t.Fatalf("HTTP/2 oversized POST Connection = %q, want empty", gotBigConn)
+			}
 		}
 	})
 }

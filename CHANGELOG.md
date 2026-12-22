@@ -22,7 +22,7 @@ release without it.
 
 - Runner and execution: `TaskContext.Progress`, `ClearProgress`, and `Step` mark lease loss when the store reports a lost lease; post-attempt outcome writes switch to a 5-second detached timeout only after `leaseCtx` is cancelled; non-panic task errors omit stack capture; runner shutdown re-awaits in-flight maintenance work after cancelling leases; and unpoliced multi-queue claim shares split evenly while keeping each queue's cap at the full batch size.
 - Adaptive executor: demand-probe concurrency growth triggers only while in-flight capacity is available, `reduce()` clears demand recorded before a reduction, and `adjustableSemaphore` allocates wake-up notification channels lazily when a caller parks.
-- Stores, metrics, and dashboard: `postgres` `Claim` logs a warning and returns already-leased readable rows if `endLeases` fails; `redis` Lua scripts guard `tonumber(...)` conversions against nil values; `otel` increments `bth4j.tasks.finished` with `result="died"` alongside `result="lease_lost"` when `EventLeaseExpired` has `Dead == true`; and dashboard helpers tolerate missing failure types and cap JSON indentation depth and length.
+- Stores, metrics, and dashboard: `postgres` `Claim` logs a warning and returns already-leased readable rows if `endLeases` fails; `redis` Lua scripts guard `tonumber(...)` conversions against nil values; `otel` increments `bth4j.tasks` with `result="died"` alongside `result="lease_lost"` when `EventLeaseExpired` has `Dead == true`; and dashboard helpers tolerate missing failure types and cap JSON indentation depth and length.
 
 ### Security
 

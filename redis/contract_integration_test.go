@@ -301,4 +301,50 @@ func TestRedis502Hardening(t *testing.T) {
 	if err != nil || len(runners) != 1 || runners[0].ID != r2 {
 		t.Fatalf("Runners = (%+v, %v), want only runner %d", runners, err, r2)
 	}
+
+	// 5. Damaged task hashes: FinishCancelledExpired tolerates missing lease, Retry tolerates non-numeric state.
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	damagedTask := spi.TaskRecord{
+		ID:             80,
+		Revision:       1,
+		QueueID:        qID,
+		TypeID:         tID,
+		PayloadVersion: 1,
+		State:          spi.StateQueued,
+		MaxAttempts:    3,
+		CreatedAt:      &now,
+	}
+	if err := store.PauseQueue(ctx, qID, false); err != nil {
+		t.Fatalf("unpause queue: %v", err)
+	}
+	if out, err := store.Enqueue(ctx, damagedTask); err != nil || out.Kind != spi.EnqueueStored {
+		t.Fatalf("Enqueue damagedTask = (%+v, %v), want STORED", out, err)
+	}
+	claimed, err := store.Claim(ctx, spi.ClaimRequest{
+		Grants:   []spi.QueueGrant{{QueueID: qID, Share: 1, Cap: 1}},
+		Count:    1,
+		Lease:    30 * time.Second,
+		RunnerID: r2,
+	})
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("Claim damagedTask = (%+v, %v), want 1 task", claimed, err)
+	}
+	taskKey := fmt.Sprintf("{%s}:t:%d", ns, claimed[0].ID)
+	if err := client.HDel(ctx, taskKey, "lease").Err(); err != nil {
+		t.Fatalf("HDel lease: %v", err)
+	}
+	reason := "missing-lease"
+	if ok, err := store.FinishCancelledExpired(ctx, claimed[0].ID, claimed[0].Revision, &reason, true, nil); err != nil || !ok {
+		t.Fatalf("FinishCancelledExpired(missing lease) = (%v, %v), want (true, nil)", ok, err)
+	}
+	cancelled, err := store.Task(ctx, claimed[0].ID)
+	if err != nil || cancelled == nil || cancelled.State != spi.StateCancelled {
+		t.Fatalf("Task after FinishCancelledExpired = (%+v, %v), want CANCELLED", cancelled, err)
+	}
+	if err := client.HSet(ctx, taskKey, "state", "corrupt").Err(); err != nil {
+		t.Fatalf("corrupt state: %v", err)
+	}
+	if retryOut, err := store.Retry(ctx, claimed[0].ID, cancelled.Revision); err != nil || retryOut != spi.RetryNotRetryable {
+		t.Fatalf("Retry(corrupt state) = (%v, %v), want (NOT_RETRYABLE, nil)", retryOut, err)
+	}
 }

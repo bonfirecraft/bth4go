@@ -1032,13 +1032,12 @@ func (r *BackgroundRunner) shutDown(ctx context.Context) {
 	if lc != nil {
 		lc()
 	}
+	postDeadline := time.Now().Add(max(remainingWait(ctx, deadline), 100*time.Millisecond))
 	if proc != nil {
-		wait := max(remainingWait(ctx, deadline), 100*time.Millisecond)
-		proc.waitRenewDone(wait)
+		proc.waitRenewDone(remainingWait(ctx, postDeadline))
 	}
 	if maint != nil {
-		wait := max(remainingWait(ctx, deadline), 100*time.Millisecond)
-		maint.waitDone(wait)
+		maint.waitDone(remainingWait(ctx, postDeadline))
 	}
 }
 

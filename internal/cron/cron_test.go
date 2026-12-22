@@ -250,6 +250,10 @@ func TestCronStandardDayOfWeekParity(t *testing.T) {
 		"0 0 * * 7-0",
 		"0 22-2 * * *",
 		"0 0 * NOV-FEB *",
+		"+5 * * * *",
+		"*/+5 * * * *",
+		"0 0 1-+5 * *",
+		"0 0 * * +0",
 	}
 	for _, expr := range invalidCases {
 		if err := cron.Validate(expr); !errors.Is(err, btherr.ErrValidation) {

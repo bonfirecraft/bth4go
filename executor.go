@@ -986,6 +986,7 @@ type osResourceSampler struct {
 	procStatPath    string
 	procMeminfoPath string
 	readRuntimeCPU  func() (totalSec, idleSec float64, ok bool)
+	maxProcsFn      func() int
 
 	mu                sync.Mutex
 	cpuSource         cpuSamplerSource
@@ -1026,6 +1027,7 @@ func newOSResourceSamplerWithPaths(
 		procStatPath:    procStatPath,
 		procMeminfoPath: procMeminfoPath,
 		readRuntimeCPU:  readRuntimeCPU,
+		maxProcsFn:      func() int { return runtime.GOMAXPROCS(0) },
 	}
 	// Prime the baseline sample so the first monitor tick can compute a delta.
 	_ = s.sampleCPU(nowNanos)
@@ -1265,9 +1267,18 @@ func (s *osResourceSampler) readCgroupV2CPU() (usageSec, cores float64, ok bool)
 		if !hasStat {
 			continue
 		}
-		return float64(usec) / 1e6, quotaCores, true
+		return float64(usec) / 1e6, s.capQuotaCores(quotaCores), true
 	}
 	return 0, 0, false
+}
+
+func (s *osResourceSampler) capQuotaCores(cores float64) float64 {
+	if s.maxProcsFn != nil {
+		if mp := s.maxProcsFn(); mp > 0 && float64(mp) < cores {
+			return float64(mp)
+		}
+	}
+	return cores
 }
 
 func readCgroupV2CPUMax(path string) (float64, bool) {
@@ -1374,7 +1385,7 @@ func (s *osResourceSampler) readCgroupV1CPU() (usageSec, cores float64, ok bool)
 		if !okU {
 			continue
 		}
-		return float64(usageNs) / 1e9, float64(quota) / float64(period), true
+		return float64(usageNs) / 1e9, s.capQuotaCores(float64(quota) / float64(period)), true
 	}
 	return 0, 0, false
 }

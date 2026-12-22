@@ -3,7 +3,6 @@ package cron
 import (
 	"container/list"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -391,8 +390,8 @@ func parseField(spec string, minVal, maxVal int, names map[string]int, isDow boo
 				return 0, fmt.Errorf("multiple '/' in %q", part)
 			}
 			rangeStr = before
-			s, err := strconv.Atoi(after)
-			if err != nil || s <= 0 {
+			s, ok := parseUnsignedDigits(after)
+			if !ok || s <= 0 {
 				return 0, fmt.Errorf("invalid step in %q", part)
 			}
 			step = s
@@ -468,8 +467,8 @@ func parseAtom(s string, minVal, maxVal int, names map[string]int) (int, error) 
 			return v, nil
 		}
 	}
-	v, err := strconv.Atoi(s)
-	if err != nil {
+	v, ok := parseUnsignedDigits(s)
+	if !ok {
 		return 0, fmt.Errorf("invalid value %q", s)
 	}
 	if v < minVal || v > maxVal {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/bonfirecraft/bth4go"
 	"github.com/bonfirecraft/bth4go/bthtest"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 func TestErgonomicEnqueueOptionsAndZoneName(t *testing.T) {
@@ -102,9 +103,27 @@ func TestErgonomicEnqueueOptionsAndZoneName(t *testing.T) {
 	}
 }
 
+type ctxCheckingStore struct {
+	*bthtest.InMemoryStore
+}
+
+func (s *ctxCheckingStore) Ack(ctx context.Context, id int64, revision int, keep, keepPayload bool, effect *spi.ScheduleEffect) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return s.InMemoryStore.Ack(ctx, id, revision, keep, keepPayload, effect)
+}
+
+func (s *ctxCheckingStore) AckAll(ctx context.Context, leases []spi.LeaseRef, keep, keepPayload bool) ([]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.InMemoryStore.AckAll(ctx, leases, keep, keepPayload)
+}
+
 func TestShutdownOutcomeWriteSucceedsAfterTimeout(t *testing.T) {
 	ctx := t.Context()
-	store := bthtest.NewInMemoryStore()
+	store := &ctxCheckingStore{InMemoryStore: bthtest.NewInMemoryStore()}
 	if err := store.Init(ctx); err != nil {
 		t.Fatalf("Init: %v", err)
 	}

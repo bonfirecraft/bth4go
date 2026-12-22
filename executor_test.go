@@ -401,6 +401,25 @@ func TestOSResourceSamplerCgroupAndFallbacks(t *testing.T) {
 		}
 	})
 
+	t.Run("cgroup CPU quota is capped at GOMAXPROCS", func(t *testing.T) {
+		root := t.TempDir()
+		cgRoot := filepath.Join(root, "cgroup")
+		procCG := filepath.Join(root, "self_cgroup")
+		writeFile(t, procCG, "0::/kubepods/pod1\n")
+		// 4-core cgroup quota while GOMAXPROCS is capped at 2.
+		writeFile(t, filepath.Join(cgRoot, "kubepods/pod1/cpu.max"), "400000 100000\n")
+		writeFile(t, filepath.Join(cgRoot, "kubepods/pod1/cpu.stat"), "usage_usec 1000000\n")
+
+		s := newOSResourceSamplerWithPaths(MemorySignalHeap, cgRoot, procCG, "", "", nil, 10*sec)
+		s.maxProcsFn = func() int { return 2 }
+		// Advance 1s wall time and 1.0s CPU time across 2 schedulable cores -> 0.50 (not 0.25).
+		writeFile(t, filepath.Join(cgRoot, "kubepods/pod1/cpu.stat"), "usage_usec 2000000\n")
+		sample := s.Sample(11 * sec)
+		if math.Abs(sample.CPU-0.50) > 0.001 {
+			t.Fatalf("capped cgroup v2 CPU = %v, want 0.50", sample.CPU)
+		}
+	})
+
 	t.Run("cgroup v1 CPU and memory", func(t *testing.T) {
 		root := t.TempDir()
 		cgRoot := filepath.Join(root, "cgroup")
