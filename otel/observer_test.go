@@ -194,14 +194,21 @@ func TestTaskObserverLeaseExpiredAndExpired(t *testing.T) {
 	}
 
 	obs.OnEvent(bth.EventLeaseExpired{ID: 9, Queue: "emails", Type: "send", Attempts: 1, MaxAttempts: 3, Dead: false})
+	obs.OnEvent(bth.EventLeaseExpired{ID: 12, Queue: "emails", Type: "send", Attempts: 3, MaxAttempts: 3, Dead: true})
 	obs.OnEvent(bth.EventExpired{ID: 10, Queue: "emails", Type: "send"})
 	obs.OnEvent(bth.EventExpired{ID: 11, Queue: "", Type: ""})
 
 	got := collectMetrics(t, reader)
-	requireInt64Sum(t, got, "bth4j.tasks", 1,
+	requireInt64Sum(t, got, "bth4j.tasks", 2,
 		attribute.String("type", "send"),
 		attribute.String("queue", "emails"),
 		attribute.String("result", "lease_lost"),
+		attribute.String("outcome", "applied"),
+	)
+	requireInt64Sum(t, got, "bth4j.tasks", 1,
+		attribute.String("type", "send"),
+		attribute.String("queue", "emails"),
+		attribute.String("result", "died"),
 		attribute.String("outcome", "applied"),
 	)
 	requireInt64Sum(t, got, "bth4j.tasks", 1,

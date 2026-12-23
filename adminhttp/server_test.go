@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1257,9 +1258,9 @@ func TestConfigurationLifecycleAndAuditLogging(t *testing.T) {
 		for _, want := range []string{
 			"Admin sign-in of alice (ADMIN) from 127.0.0.1",
 			"Admin sign-in of victor (VIEWER) from 127.0.0.1",
-			"Admin action POST /api/v1/tasks/1/retry by alice (ADMIN) answered 200",
-			"Admin action POST /api/v1/schedules/{}/pause by victor (VIEWER) answered 403",
-			"Admin action POST /api/v1/tasks/by-key/cancel by alice (ADMIN) answered 404",
+			"Admin action POST /api/v1/tasks/1/retry by alice (ADMIN) from 127.0.0.1 answered 200",
+			"Admin action POST /api/v1/schedules/{}/pause by victor (VIEWER) from 127.0.0.1 answered 403",
+			"Admin action POST /api/v1/tasks/by-key/cancel by alice (ADMIN) from 127.0.0.1 answered 404",
 		} {
 			if !slices.Contains(lines, want) {
 				t.Fatalf("audit log missing %q in:\n%s", want, strings.Join(lines, "\n"))
@@ -1888,4 +1889,322 @@ func (b *blockingCountsAdmin) Counts(ctx context.Context) (map[string]bth.StateC
 	}
 	<-b.release
 	return b.fakeAdminOps.Counts(ctx)
+}
+
+func TestAuditHardeningBodyDrainSlowPostAndAuth(t *testing.T) {
+	t.Parallel()
+
+	t.Run("bearer token short warning and rate-limited failure audit logs", func(t *testing.T) {
+		opLog := &logCapture{}
+		auditLog := &logCapture{}
+		clock := newTestClock()
+
+		// Long token (>= 32 bytes) emits no warning; short token emits warning without token value.
+		h := newHarness(t,
+			WithClock(clock),
+			WithLogger(slog.New(opLog)),
+			WithAuditLogger(slog.New(auditLog)),
+			WithBearerToken("short-bot", "too-short-secret", RoleViewer),
+			WithBearerToken("strong-bot", strings.Repeat("k", 32), RoleViewer),
+		)
+
+		opJoined := strings.Join(opLog.messages(), "\n")
+		if !strings.Contains(opJoined, "shorter than 32 bytes") {
+			t.Fatalf("expected short bearer warning, got: %v", opLog.messages())
+		}
+		if strings.Contains(opJoined, "too-short-secret") {
+			t.Fatalf("warning leaked token value: %v", opLog.messages())
+		}
+		if strings.Count(opJoined, "shorter than 32 bytes") != 1 {
+			t.Fatalf("expected exactly 1 warning for short-bot only, got: %v", opLog.messages())
+		}
+
+		// 12 invalid bearer attempts from the same IP should log 5 individual lines + 1 summary line, never leaking the secret.
+		for range 12 {
+			res := h.send(http.MethodGet, "/api/v1/queues", nil, "", "Authorization", "Bearer bad-bearer-probe-secret")
+			if res.status != http.StatusUnauthorized {
+				t.Fatalf("bad bearer status = %d, want 401", res.status)
+			}
+		}
+		auditLines := auditLog.messages()
+		if len(auditLines) != 6 {
+			t.Fatalf("expected 6 rate-limited bearer audit lines (5 + 1 summary), got %d: %v", len(auditLines), auditLines)
+		}
+		if strings.Contains(strings.Join(auditLines, "\n"), "bad-bearer-probe-secret") {
+			t.Fatalf("audit log leaked bearer token: %v", auditLines)
+		}
+	})
+
+	t.Run("unread oversized and stalled bodies never hang finishRequest or lock out traffic", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			staticFS bool
+			reqHead  string
+			partial  string
+			wantCode string
+		}{
+			{
+				name:     "GET root small response with oversized Content-Length and partial write",
+				staticFS: false,
+				reqHead:  "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 200000\r\n\r\n",
+				partial:  strings.Repeat("x", maxBodyBytes+1),
+				wantCode: "400",
+			},
+			{
+				name:     "GET root large static response with oversized Content-Length and partial write",
+				staticFS: true,
+				reqHead:  "GET /vendor/vue.global.prod.js HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 200000\r\n\r\n",
+				partial:  strings.Repeat("x", maxBodyBytes+1),
+				wantCode: "400",
+			},
+			{
+				name:     "GET large static asset with chunked stalled body",
+				staticFS: true,
+				reqHead:  "GET /vendor/vue.global.prod.js HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+				partial:  "100\r\n" + strings.Repeat("a", 256) + "\r\n",
+				wantCode: "200",
+			},
+			{
+				name:     "GET large static asset with small stalled Content-Length body",
+				staticFS: true,
+				reqHead:  "GET /vendor/vue.global.prod.js HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 50000\r\n\r\n",
+				partial:  strings.Repeat("a", 256),
+				wantCode: "200",
+			},
+			{
+				name:     "POST session with oversized Content-Length and partial write",
+				staticFS: false,
+				reqHead:  "POST /api/v1/session HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 200000\r\n\r\n",
+				partial:  strings.Repeat("x", maxBodyBytes+1),
+				wantCode: "400",
+			},
+			{
+				name:     "POST session with chunked oversized body and stall",
+				staticFS: false,
+				reqHead:  "POST /api/v1/session HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+				partial:  fmt.Sprintf("%x\r\n%s\r\n", maxBodyBytes+1, strings.Repeat("x", maxBodyBytes+1)),
+				wantCode: "400",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ops := newFakeAdminOps()
+				opts := []Option{
+					WithBind("127.0.0.1", 0),
+					WithUser("alice", "s3cret", RoleAdmin),
+					WithBearerToken("bot", strings.Repeat("b", 32), RoleViewer),
+					WithClientTimeout(200 * time.Millisecond),
+					WithMaxConcurrentRequests(2),
+					WithLogger(slog.New(slog.DiscardHandler)),
+					WithAuditLogger(slog.New(slog.DiscardHandler)),
+				}
+				if tc.staticFS {
+					opts = append(opts, WithStaticFS(dashboard.FS()))
+				}
+				srv, err := NewServer(ops, opts...)
+				if err != nil {
+					t.Fatalf("NewServer: %v", err)
+				}
+				if err := srv.Start(t.Context()); err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+
+				// Open 4 stalling probe connections (more than MaxConcurrentRequests=2) and keep them open without sending EOF.
+				// Probes must either receive tc.wantCode or (when exceeding MaxConcurrentRequests) be closed cleanly,
+				// never hanging in finishRequest().
+				conns := make([]net.Conn, 4)
+				for i := range conns {
+					conn, err := net.DialTimeout("tcp", srv.Addr(), time.Second)
+					if err != nil {
+						t.Fatalf("Dial %d: %v", i, err)
+					}
+					conns[i] = conn
+					t.Cleanup(func() { _ = conn.Close() })
+					_, _ = io.WriteString(conn, tc.reqHead)
+					_, _ = io.WriteString(conn, tc.partial)
+				}
+
+				gotExpected := 0
+				for i, conn := range conns {
+					_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+					raw, readErr := io.ReadAll(conn)
+					if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, syscall.ECONNRESET) {
+						t.Fatalf("probe %d read error: %v", i, readErr)
+					}
+					respStr := string(raw)
+					if respStr == "" {
+						continue
+					}
+					if !strings.HasPrefix(respStr, "HTTP/1.1 "+tc.wantCode+" ") {
+						preview := respStr
+						if len(preview) > 120 {
+							preview = preview[:120]
+						}
+						t.Fatalf("probe %d response = %q, want status %s", i, preview, tc.wantCode)
+					}
+					gotExpected++
+				}
+				if gotExpected == 0 {
+					t.Fatalf("expected at least one probe to receive HTTP %s", tc.wantCode)
+				}
+
+				// Legitimate concurrent request must succeed immediately.
+				client := &http.Client{Timeout: 2 * time.Second}
+				req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+srv.Addr()+"/api/v1/queues", nil)
+				req.Header.Set("Authorization", "Bearer "+strings.Repeat("b", 32))
+				res, err := client.Do(req)
+				if err != nil {
+					t.Fatalf("legitimate request failed: %v", err)
+				}
+				_ = res.Body.Close()
+				if res.StatusCode != http.StatusOK {
+					t.Fatalf("legitimate request status = %d, want 200", res.StatusCode)
+				}
+
+				// Graceful Shutdown must finish promptly, proving no server goroutine is parked in finishRequest.
+				shutCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				if err := srv.Shutdown(shutCtx); err != nil {
+					t.Fatalf("Shutdown timed out or failed (leaked handler goroutine?): %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("slow unauthenticated POST bodies do not starve authenticated traffic", func(t *testing.T) {
+		ops := newFakeAdminOps()
+		p1 := `{"to":"a"}`
+		ops.tasks[1] = makeFakeTask(1, 7, bth.StateDead, "default", &p1)
+		token := strings.Repeat("a", 32)
+		srv, err := NewServer(ops,
+			WithBind("127.0.0.1", 0),
+			WithUser("alice", "s3cret", RoleAdmin),
+			WithBearerToken("ops", token, RoleAdmin),
+			WithClientTimeout(2*time.Second),
+			WithMaxConcurrentRequests(2),
+			WithLogger(slog.New(slog.DiscardHandler)),
+			WithAuditLogger(slog.New(slog.DiscardHandler)),
+		)
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		if err := srv.Start(t.Context()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		t.Cleanup(func() { _ = srv.Close() })
+
+		// Saturate loginBodySem with slow unauthenticated POST /api/v1/session connections,
+		// including a percent-encoded variant (/api/v1/%73ession) that must follow the same path.
+		loginPaths := []string{"/api/v1/session", "/api/v1/%73ession", "/api/v1/session", "/api/v1/%73ession"}
+		for _, path := range loginPaths {
+			conn, err := net.DialTimeout("tcp", srv.Addr(), time.Second)
+			if err != nil {
+				t.Fatalf("Dial slow POST: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			_, _ = io.WriteString(conn, "POST "+path+" HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{\"user\":")
+		}
+
+		// Wait deterministically until loginBodySem is saturated.
+		satDeadline := time.Now().Add(2 * time.Second)
+		for len(srv.loginBodySem) < cap(srv.loginBodySem) {
+			if time.Now().After(satDeadline) {
+				t.Fatalf("loginBodySem did not saturate: %d/%d", len(srv.loginBodySem), cap(srv.loginBodySem))
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+
+		// Authenticated GET and authenticated POST must both succeed well below the 2s clientTimeout.
+		client := &http.Client{Timeout: 3 * time.Second}
+		start := time.Now()
+		getReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+srv.Addr()+"/api/v1/queues", nil)
+		getReq.Header.Set("Authorization", "Bearer "+token)
+		getRes, err := client.Do(getReq)
+		if err != nil {
+			t.Fatalf("authenticated GET starved by slow POSTs: %v", err)
+		}
+		_ = getRes.Body.Close()
+		if getRes.StatusCode != http.StatusOK {
+			t.Fatalf("authenticated GET status = %d, want 200", getRes.StatusCode)
+		}
+
+		postReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+srv.Addr()+"/api/v1/tasks/1/retry", strings.NewReader(`{"revision":"7"}`))
+		postReq.Header.Set("Authorization", "Bearer "+token)
+		postReq.Header.Set("Content-Type", "application/json")
+		postRes, err := client.Do(postReq)
+		if err != nil {
+			t.Fatalf("authenticated POST starved by slow POSTs: %v", err)
+		}
+		_ = postRes.Body.Close()
+		if postRes.StatusCode != http.StatusOK {
+			t.Fatalf("authenticated POST status = %d, want 200", postRes.StatusCode)
+		}
+		if elapsed := time.Since(start); elapsed >= time.Second {
+			t.Fatalf("authenticated requests took %v (expected immediate completion despite slow POSTs)", elapsed)
+		}
+
+		// An unauthenticated slow POST to a protected route must fail immediately with 401 without waiting for clientTimeout.
+		conn, err := net.DialTimeout("tcp", srv.Addr(), time.Second)
+		if err != nil {
+			t.Fatalf("Dial unauth protected POST: %v", err)
+		}
+		defer conn.Close()
+		unauthStart := time.Now()
+		_, _ = io.WriteString(conn, "POST /api/v1/tasks/1/retry HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{\"rev\":")
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		raw, _ := io.ReadAll(conn)
+		if !strings.HasPrefix(string(raw), "HTTP/1.1 401 ") {
+			t.Fatalf("unauth protected slow POST response = %q, want 401", string(raw))
+		}
+		if elapsed := time.Since(unauthStart); elapsed >= time.Second {
+			t.Fatalf("unauth protected slow POST waited %v for body instead of immediate 401", elapsed)
+		}
+	})
+
+	t.Run("Connection close is omitted on HTTP/2 responses", func(t *testing.T) {
+		ops := newFakeAdminOps()
+		srv, err := NewServer(ops,
+			WithUser("alice", "s3cret", RoleAdmin),
+			WithLogger(slog.New(slog.DiscardHandler)),
+			WithAuditLogger(slog.New(slog.DiscardHandler)),
+		)
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+
+		for _, protoMajor := range []int{1, 2} {
+			// Unread body on unauthenticated POST -> 401.
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/1/retry", strings.NewReader(`{"revision":"1"}`))
+			req.ProtoMajor = protoMajor
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			srv.serveHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("HTTP/%d unauth POST status = %d, want 401", protoMajor, rec.Code)
+			}
+			gotConn := rec.Header().Get("Connection")
+			if protoMajor == 1 && gotConn != "close" {
+				t.Fatalf("HTTP/1 unauth POST Connection = %q, want close", gotConn)
+			}
+			if protoMajor == 2 && gotConn != "" {
+				t.Fatalf("HTTP/2 unauth POST Connection = %q, want empty", gotConn)
+			}
+
+			// Declared oversized body -> 400.
+			bigReq := httptest.NewRequest(http.MethodPost, "/api/v1/session", strings.NewReader("x"))
+			bigReq.ProtoMajor = protoMajor
+			bigReq.ContentLength = maxBodyBytes + 1
+			bigRec := httptest.NewRecorder()
+			srv.serveHTTP(bigRec, bigReq)
+			if bigRec.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP/%d oversized POST status = %d, want 400", protoMajor, bigRec.Code)
+			}
+			gotBigConn := bigRec.Header().Get("Connection")
+			if protoMajor == 1 && gotBigConn != "close" {
+				t.Fatalf("HTTP/1 oversized POST Connection = %q, want close", gotBigConn)
+			}
+			if protoMajor == 2 && gotBigConn != "" {
+				t.Fatalf("HTTP/2 oversized POST Connection = %q, want empty", gotBigConn)
+			}
+		}
+	})
 }

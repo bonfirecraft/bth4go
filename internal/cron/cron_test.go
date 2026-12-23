@@ -190,6 +190,129 @@ func TestValidationAndZones(t *testing.T) {
 	}
 }
 
+func TestCronStandardDayOfWeekParity(t *testing.T) {
+	t.Parallel()
+
+	// Reference week starting Sunday 2026-01-04 (Sun=4, Mon=5, Tue=6, Wed=7, Thu=8, Fri=9, Sat=10).
+	weekStart := mustParseInstant(t, "2026-01-03T23:59:00Z")
+	collectWeekdays := func(t *testing.T, expr string) []time.Weekday {
+		t.Helper()
+		var got []time.Weekday
+		cur := weekStart
+		end := mustParseInstant(t, "2026-01-11T00:00:00Z")
+		for {
+			next, ok, err := cron.NextUTC(expr, cur)
+			if err != nil {
+				t.Fatalf("NextUTC(%q) err = %v", expr, err)
+			}
+			if !ok || !next.Before(end) {
+				break
+			}
+			got = append(got, next.Weekday())
+			cur = next
+		}
+		return got
+	}
+
+	validCases := []struct {
+		expr string
+		want []time.Weekday
+	}{
+		{"0 0 * * SUN-TUE", []time.Weekday{time.Sunday, time.Monday, time.Tuesday}},
+		{"0 0 * * FRI-SUN", []time.Weekday{time.Sunday, time.Friday, time.Saturday}},
+		{"0 0 * * SAT-SUN", []time.Weekday{time.Sunday, time.Saturday}},
+		{"0 0 * * MON-SUN", []time.Weekday{time.Sunday, time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday, time.Saturday}},
+		{"0 0 * * SUN-SUN", []time.Weekday{time.Sunday}},
+		{"0 0 * * 0-7", []time.Weekday{time.Sunday, time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday, time.Saturday}},
+		{"0 0 * * 5-7", []time.Weekday{time.Sunday, time.Friday, time.Saturday}},
+		{"0 0 * * 0-2", []time.Weekday{time.Sunday, time.Monday, time.Tuesday}},
+		{"0 0 * * 5-0", []time.Weekday{time.Sunday, time.Friday, time.Saturday}},
+		{"0 0 * * FRI-SUN/2", []time.Weekday{time.Sunday, time.Friday}},
+		{"0 0 * * 0-7/2", []time.Weekday{time.Sunday, time.Tuesday, time.Thursday, time.Saturday}},
+		{"0 0 * * 7/2", []time.Weekday{time.Sunday, time.Tuesday, time.Thursday, time.Saturday}},
+		{"0 0 * * 0/2", []time.Weekday{time.Sunday, time.Tuesday, time.Thursday, time.Saturday}},
+		{"0 0 * * SUN/2", []time.Weekday{time.Sunday, time.Tuesday, time.Thursday, time.Saturday}},
+		{"0 0 * * 7", []time.Weekday{time.Sunday}},
+		{"0 0 * * 0", []time.Weekday{time.Sunday}},
+		{"0 0 * * SUN", []time.Weekday{time.Sunday}},
+	}
+	for _, tc := range validCases {
+		got := collectWeekdays(t, tc.expr)
+		if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("%q weekdays = %v, want %v", tc.expr, got, tc.want)
+		}
+	}
+
+	invalidCases := []string{
+		"0 0 * * WED-MON",
+		"0 0 * * 3-1",
+		"0 0 * * 7-2",
+		"0 0 * * 7-0",
+		"0 22-2 * * *",
+		"0 0 * NOV-FEB *",
+		"+5 * * * *",
+		"*/+5 * * * *",
+		"0 0 1-+5 * *",
+		"0 0 * * +0",
+	}
+	for _, expr := range invalidCases {
+		if err := cron.Validate(expr); !errors.Is(err, btherr.ErrValidation) {
+			t.Errorf("Validate(%q) err = %v, want ErrValidation", expr, err)
+		}
+	}
+
+	// Leap-day century gap: 2096-02-29 -> next Feb 29 is 2104-02-29 (8 years later, skipping non-leap 2100).
+	got := mustNext(t, "0 0 29 2 *", "2096-02-29T00:00:00Z", time.UTC)
+	want := mustParseInstant(t, "2104-02-29T00:00:00Z")
+	if !got.Equal(want) {
+		t.Errorf("leap-day century gap got %v, want %v", got, want)
+	}
+}
+
+func TestDayOfMonthAndDayOfWeekUnion(t *testing.T) {
+	t.Parallel()
+
+	collect := func(t *testing.T, expr, after string, count int) []time.Time {
+		t.Helper()
+		out := make([]time.Time, 0, count)
+		cur := mustParseInstant(t, after)
+		for range count {
+			next, ok, err := cron.NextUTC(expr, cur)
+			if err != nil || !ok {
+				t.Fatalf("NextUTC(%q, %v) = (%v, %v, %v)", expr, cur, next, ok, err)
+			}
+			out = append(out, next)
+			cur = next
+		}
+		return out
+	}
+
+	assertTimes := func(t *testing.T, name string, got []time.Time, want ...string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: len=%d, want %d (%v)", name, len(got), len(want), got)
+		}
+		for i, w := range want {
+			if !got[i].Equal(mustParseInstant(t, w)) {
+				t.Errorf("%s[%d] = %v, want %s", name, i, got[i], w)
+			}
+		}
+	}
+
+	// 0 0 13 * 5: every 13th OR every Friday (Jan 2026: Fri 2, Fri 9, Tue 13, Fri 16)
+	assertTimes(t, "13-or-fri", collect(t, "0 0 13 * 5", "2026-01-01T00:00:00Z", 4),
+		"2026-01-02T00:00:00Z", "2026-01-09T00:00:00Z", "2026-01-13T00:00:00Z", "2026-01-16T00:00:00Z")
+	// Friday the 13th (2026-02-13) fires once, not twice
+	assertTimes(t, "fri-13-dedup", collect(t, "0 0 13 * 5", "2026-02-12T00:00:00Z", 2),
+		"2026-02-13T00:00:00Z", "2026-02-20T00:00:00Z")
+	// 1st/15th OR Monday (Jan 2026: Mon 5, Mon 12, Thu 15)
+	assertTimes(t, "1-15-or-mon", collect(t, "0 0 1,15 * MON", "2026-01-01T00:00:00Z", 3),
+		"2026-01-05T00:00:00Z", "2026-01-12T00:00:00Z", "2026-01-15T00:00:00Z")
+	// Stepped wildcard (*/10 = 1, 11, 21, 31) is restricted, so union with Friday (Jan 2026: Fri 2, Fri 9, Sun 11)
+	assertTimes(t, "step-dom-or-fri", collect(t, "0 0 */10 * 5", "2026-01-01T00:00:00Z", 3),
+		"2026-01-02T00:00:00Z", "2026-01-09T00:00:00Z", "2026-01-11T00:00:00Z")
+}
+
 func TestCacheBoundedAndNormalized(t *testing.T) {
 	after := mustParseInstant(t, "2026-01-01T00:00:00Z")
 	before := cron.Cached()
@@ -235,6 +358,8 @@ func TestExhaustiveDSTTransitionsAgainstPlainSearch(t *testing.T) {
 		"0 */6 * * *",
 		"0 0,1,2,3 * * *",
 		"*/20 * * * *",
+		"0 0 13 * 5",
+		"30 2 1,15 * 0",
 	}
 	zones := []string{
 		"America/New_York",
@@ -307,6 +432,7 @@ func plainSearch(expr string, after time.Time, loc *time.Location) time.Time {
 	dom := parsePlainField(f[2], 1, 31)
 	months := parsePlainField(f[3], 1, 12)
 	dow := parsePlainField(f[4], 0, 6)
+	bothDaysRestricted := f[2] != "*" && f[4] != "*"
 	everyMinOrHour := strings.HasPrefix(f[0], "*") || strings.HasPrefix(f[1], "*")
 
 	first := after.In(loc)
@@ -321,7 +447,13 @@ func plainSearch(expr string, after time.Time, loc *time.Location) time.Time {
 				break
 			}
 		}
-		if !months[int(day.Month())] || !dom[day.Day()] || !dow[int(day.Weekday())] {
+		domHit := dom[day.Day()]
+		dowHit := dow[int(day.Weekday())]
+		dayHit := domHit && dowHit
+		if bothDaysRestricted {
+			dayHit = domHit || dowHit
+		}
+		if !months[int(day.Month())] || !dayHit {
 			continue
 		}
 		for h := range 24 {

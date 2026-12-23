@@ -27,6 +27,8 @@ const DefaultClientTimeout = 10 * time.Second
 // DefaultMaxConcurrentRequests is the default maximum number of requests handled concurrently.
 const DefaultMaxConcurrentRequests = 64
 
+const minRecommendedBearerTokenLen = 32
+
 type userEntry struct {
 	salt   []byte
 	digest []byte
@@ -34,10 +36,11 @@ type userEntry struct {
 }
 
 type bearerEntry struct {
-	name   string
-	salt   []byte
-	digest []byte
-	role   Role
+	name       string
+	salt       []byte
+	digest     []byte
+	role       Role
+	shortToken bool
 }
 
 // Option configures a Server created with NewServer.
@@ -158,10 +161,11 @@ func WithBearerToken(name, token string, role Role) Option {
 		}
 		c.bearerNames[name] = struct{}{}
 		c.bearerTokens = append(c.bearerTokens, bearerEntry{
-			name:   name,
-			salt:   salt,
-			digest: digestSecret(salt, token),
-			role:   role,
+			name:       name,
+			salt:       salt,
+			digest:     digestSecret(salt, token),
+			role:       role,
+			shortToken: len(token) < minRecommendedBearerTokenLen,
 		})
 	}
 }

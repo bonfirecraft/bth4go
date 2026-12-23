@@ -1657,3 +1657,87 @@ func TestFaultConnectorCutsAndRecovers(t *testing.T) {
 		t.Fatalf("AllocateIDs after recovery = (%d, %v), want %d", next, err, before+1)
 	}
 }
+
+func TestWithPreparedStatementsBatchParity(t *testing.T) {
+	ctx := t.Context()
+	db := openWALDB(t, filepath.Join(t.TempDir(), "prepared.db"))
+	clk := newClock(time.Date(2100, 6, 15, 12, 0, 0, 0, time.UTC))
+	st := mustNewStore(t, db, "prep", sqlite.WithClock(clk), sqlite.WithPreparedStatements(true))
+	if err := st.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	qID, err := st.QueueID(ctx, "default")
+	if err != nil {
+		t.Fatalf("QueueID: %v", err)
+	}
+	tID, err := st.TypeID(ctx, "work")
+	if err != nil {
+		t.Fatalf("TypeID: %v", err)
+	}
+	runnerID, err := st.AllocateRunnerID(ctx, "r1", map[int]struct{}{qID: {}}, map[int]struct{}{tID: {}})
+	if err != nil {
+		t.Fatalf("AllocateRunnerID: %v", err)
+	}
+
+	k1 := "uniq-1"
+	k2 := "uniq-2"
+	keepWindow := time.Hour
+	baseID, err := st.AllocateIDs(ctx, 5)
+	if err != nil {
+		t.Fatalf("AllocateIDs: %v", err)
+	}
+	batch := []spi.TaskRecord{
+		{ID: baseID, QueueID: qID, TypeID: tID, PayloadVersion: 1, MaxAttempts: 1},
+		{ID: baseID + 1, QueueID: qID, TypeID: tID, PayloadVersion: 1, MaxAttempts: 1, UniqueKey: &k1, KeyKeep: &keepWindow},
+		{ID: baseID + 2, QueueID: qID, TypeID: tID, PayloadVersion: 1, MaxAttempts: 1, UniqueKey: &k1, KeyKeep: &keepWindow}, // duplicate key
+		{ID: baseID + 3, QueueID: qID, TypeID: tID, PayloadVersion: 1, MaxAttempts: 1, UniqueKey: &k2},
+		{ID: baseID + 4, QueueID: qID, TypeID: tID, PayloadVersion: 1, MaxAttempts: 1},
+	}
+	outcomes, err := st.EnqueueAll(ctx, batch)
+	if err != nil {
+		t.Fatalf("EnqueueAll: %v", err)
+	}
+	if outcomes[0].Kind != spi.EnqueueStored || outcomes[1].Kind != spi.EnqueueStored ||
+		outcomes[2].Kind != spi.EnqueueDuplicateKey || outcomes[2].ExistingID != baseID+1 ||
+		outcomes[3].Kind != spi.EnqueueStored || outcomes[4].Kind != spi.EnqueueStored {
+		t.Fatalf("unexpected EnqueueAll outcomes: %+v", outcomes)
+	}
+
+	claimed, err := st.Claim(ctx, spi.ClaimRequest{
+		RunnerID: runnerID,
+		Grants:   []spi.QueueGrant{{QueueID: qID, Share: 10, Cap: 10}},
+		Count:    10,
+		Lease:    time.Minute,
+	})
+	if err != nil || len(claimed) != 4 {
+		t.Fatalf("Claim = (%d, %v), want 4", len(claimed), err)
+	}
+
+	// AckAll with keep=false: mix of normal delete, key-only transition (k1), and duplicate lease ref.
+	refs := []spi.LeaseRef{
+		{ID: claimed[0].ID, Revision: claimed[0].Revision},
+		{ID: claimed[1].ID, Revision: claimed[1].Revision},
+		{ID: claimed[1].ID, Revision: claimed[1].Revision},
+	}
+	acks, err := st.AckAll(ctx, refs, false, false)
+	if err != nil || !slices.Equal(acks, []bool{true, true, false}) {
+		t.Fatalf("AckAll(keep=false) = (%v, %v), want [true true false]", acks, err)
+	}
+	// Key k1 must still be held (key-only row) until keepWindow passes.
+	dupID, _ := st.AllocateIDs(ctx, 1)
+	dupOut, err := st.Enqueue(ctx, spi.TaskRecord{ID: dupID, QueueID: qID, TypeID: tID, PayloadVersion: 1, MaxAttempts: 1, UniqueKey: &k1})
+	if err != nil || dupOut.Kind != spi.EnqueueDuplicateKey || dupOut.ExistingID != baseID+1 {
+		t.Fatalf("expected k1 held by key-only row %d, got (%+v, %v)", baseID+1, dupOut, err)
+	}
+
+	// AckAll with keep=true on remaining two leases.
+	keepRefs := []spi.LeaseRef{
+		{ID: claimed[2].ID, Revision: claimed[2].Revision},
+		{ID: claimed[3].ID, Revision: claimed[3].Revision},
+	}
+	keepAcks, err := st.AckAll(ctx, keepRefs, true, false)
+	if err != nil || !slices.Equal(keepAcks, []bool{true, true}) {
+		t.Fatalf("AckAll(keep=true) = (%v, %v), want [true true]", keepAcks, err)
+	}
+}

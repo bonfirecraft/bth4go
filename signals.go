@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"runtime/debug"
 	"time"
 	"unicode/utf8"
 
@@ -159,16 +158,17 @@ func failureInfoFromErr(detail FailureDetail, attempt int, at time.Time, err err
 		}
 	}
 	msg := storedtext.Clean(truncateRunes(err.Error(), maxFailureMessage))
-	if stack == "" {
-		stack = string(debug.Stack())
+	var stackPtr *string
+	if stack != "" {
+		cleanStack := storedtext.Clean(truncateRunes(stack, maxFailureStack))
+		stackPtr = &cleanStack
 	}
-	cleanStack := storedtext.Clean(truncateRunes(stack, maxFailureStack))
 	return FailureInfo{
 		Attempt: attempt,
 		At:      &atUTC,
 		Type:    &typ,
 		Message: &msg,
-		Stack:   &cleanStack,
+		Stack:   stackPtr,
 	}
 }
 

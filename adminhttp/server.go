@@ -59,25 +59,28 @@ type actorInfo struct {
 // An instance is one-shot for lifecycle methods: after Shutdown or Close it cannot be started
 // again. Call Handler() to mount the API and dashboard into an existing net/http server or mux.
 type Server struct {
-	admin           bth.AdminOps
-	addr            string
-	users           map[string]userEntry
-	bearerTokens    []bearerEntry
-	sessionTTL      time.Duration
-	staticFiles     *staticFiles
-	corsOrigins     map[string]struct{}
-	tlsConfig       *tls.Config
-	secureCookie    *bool
-	sessions        *sessions
-	addressThrottle *loginThrottle
-	userThrottle    *loginThrottle
-	clientAddr      *clientAddress
-	clientTimeout   time.Duration
-	sem             chan struct{}
-	throttleKeySalt []byte
-	dummyUser       userEntry
-	logger          *slog.Logger
-	auditLogger     *slog.Logger
+	admin             bth.AdminOps
+	addr              string
+	users             map[string]userEntry
+	bearerTokens      []bearerEntry
+	sessionTTL        time.Duration
+	staticFiles       *staticFiles
+	corsOrigins       map[string]struct{}
+	tlsConfig         *tls.Config
+	secureCookie      *bool
+	sessions          *sessions
+	addressThrottle   *loginThrottle
+	userThrottle      *loginThrottle
+	bearerLogThrottle *loginThrottle
+	clientAddr        *clientAddress
+	clientTimeout     time.Duration
+	sem               chan struct{}
+	loginBodySem      chan struct{}
+	authBodySem       chan struct{}
+	throttleKeySalt   []byte
+	dummyUser         userEntry
+	logger            *slog.Logger
+	auditLogger       *slog.Logger
 
 	forwardedHeaderIgnored atomic.Bool
 
@@ -148,41 +151,49 @@ func NewServer(admin bth.AdminOps, opts ...Option) (*Server, error) {
 		return nil, fmt.Errorf("create dummy user: %w", err)
 	}
 
-	keptUsers := make(map[string]struct{}, len(cfg.users))
-	for name := range cfg.users {
-		keptUsers[hex.EncodeToString(digestSecret(throttleSalt, name))] = struct{}{}
-	}
-
 	usersCopy := make(map[string]userEntry, len(cfg.users))
 	maps.Copy(usersCopy, cfg.users)
+	keptUsers := make(map[string]struct{}, len(usersCopy))
+	for name := range usersCopy {
+		keptUsers[hex.EncodeToString(digestSecret(throttleSalt, name))] = struct{}{}
+	}
 	corsCopy := make(map[string]struct{}, len(cfg.corsOrigins))
 	maps.Copy(corsCopy, cfg.corsOrigins)
 	bearersCopy := append([]bearerEntry(nil), cfg.bearerTokens...)
+	for _, entry := range bearersCopy {
+		if entry.shortToken {
+			cfg.logger.Warn("bearer token is shorter than 32 bytes; use at least 32 random bytes in production",
+				"token_name", entry.name)
+		}
+	}
 
 	// TODO(security): Rate limiting is enforced by LoginThrottle on POST /api/v1/session per client
 	// IP (/64 for IPv6) and per username. Authenticated dashboard routes poll every 5s and do not
 	// apply global per-request rate limits; add proxy-level rate limiting if exposed beyond a
 	// private operator network.
 	return &Server{
-		admin:           admin,
-		addr:            cfg.addr,
-		users:           usersCopy,
-		bearerTokens:    bearersCopy,
-		sessionTTL:      cfg.sessionTTL,
-		staticFiles:     sf,
-		corsOrigins:     corsCopy,
-		tlsConfig:       cfg.tlsConfig,
-		secureCookie:    cfg.secureCookie,
-		sessions:        newSessions(cfg.clock, cfg.sessionTTL, maxSessions),
-		addressThrottle: newLoginThrottle(cfg.clock, nil, cfg.loginThrottleCapacity),
-		userThrottle:    newLoginThrottle(cfg.clock, keptUsers, cfg.loginThrottleCapacity),
-		clientAddr:      clientAddr,
-		clientTimeout:   cfg.clientTimeout,
-		sem:             make(chan struct{}, cfg.maxConcurrentRequests),
-		throttleKeySalt: throttleSalt,
-		dummyUser:       dummyUser,
-		logger:          cfg.logger,
-		auditLogger:     cfg.auditLogger,
+		admin:             admin,
+		addr:              cfg.addr,
+		users:             usersCopy,
+		bearerTokens:      bearersCopy,
+		sessionTTL:        cfg.sessionTTL,
+		staticFiles:       sf,
+		corsOrigins:       corsCopy,
+		tlsConfig:         cfg.tlsConfig,
+		secureCookie:      cfg.secureCookie,
+		sessions:          newSessions(cfg.clock, cfg.sessionTTL, maxSessions),
+		addressThrottle:   newLoginThrottle(cfg.clock, nil, cfg.loginThrottleCapacity),
+		userThrottle:      newLoginThrottle(cfg.clock, keptUsers, cfg.loginThrottleCapacity),
+		bearerLogThrottle: newLoginThrottle(cfg.clock, nil, cfg.loginThrottleCapacity),
+		clientAddr:        clientAddr,
+		clientTimeout:     cfg.clientTimeout,
+		sem:               make(chan struct{}, cfg.maxConcurrentRequests),
+		loginBodySem:      make(chan struct{}, min(cfg.maxConcurrentRequests, 16)),
+		authBodySem:       make(chan struct{}, cfg.maxConcurrentRequests),
+		throttleKeySalt:   throttleSalt,
+		dummyUser:         dummyUser,
+		logger:            cfg.logger,
+		auditLogger:       cfg.auditLogger,
 	}, nil
 }
 
@@ -362,34 +373,43 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	rawPath := r.URL.EscapedPath()
+
+	// Reject declared oversized bodies up front without reading from the socket or taking s.sem.
+	if r.ContentLength > maxBodyBytes {
+		s.rejectTooLarge(w, r, rc)
+		return
+	}
+
+	hasBody := r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0
+	unreadBody := hasBody
+
+	// Read bounded request bodies before taking s.sem so slow unauthenticated POSTs cannot starve
+	// authenticated handlers or read-only routes.
+	if hasBody && r.Method == http.MethodPost && strings.HasPrefix(rawPath, apiPrefix+"/") {
+		var bodySem chan struct{}
+		if segs, err := parseSegments(strings.TrimPrefix(rawPath, apiPrefix)); err == nil && len(segs) == 1 && segs[0] == "session" {
+			bodySem = s.loginBodySem
+		} else if s.peekAuthenticated(r) {
+			bodySem = s.authBodySem
+		}
+		if bodySem != nil {
+			rawBody, ok := s.readBoundedBody(w, r, rc, bodySem)
+			if !ok {
+				return
+			}
+			unreadBody = false
+			r = r.WithContext(context.WithValue(r.Context(), bodyCtxKey{}, rawBody))
+		}
+	}
+
 	select {
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
 	default:
-		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-			_ = conn.Close()
-			return
-		}
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "too many concurrent requests"})
+		s.rejectOverloaded(w, r, rc, unreadBody)
 		return
-	}
-
-	rc := http.NewResponseController(w)
-	// Read the request body once under the client read deadline, then clear the deadline
-	// before calling into AdminOps so store latency is never cut short by clientTimeout.
-	if r.Body != nil {
-		_ = rc.SetReadDeadline(time.Now().Add(s.clientTimeout))
-		rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
-		_ = rc.SetReadDeadline(time.Time{})
-		if readErr != nil {
-			s.logger.DebugContext(r.Context(), "admin request dropped: client did not send body within client timeout",
-				"timeout", s.clientTimeout, "err", readErr)
-			if conn, _, hijackErr := rc.Hijack(); hijackErr == nil {
-				_ = conn.Close()
-			}
-			return
-		}
-		r = r.WithContext(context.WithValue(r.Context(), bodyCtxKey{}, rawBody))
 	}
 
 	rec := &statusRecorder{
@@ -397,8 +417,23 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeTimeout:   s.clientTimeout,
 		responseCtrl:   rc,
 	}
+	if unreadBody {
+		// Prevent HTTP/1 net/http from draining an unread body mid-WriteHeader; skip on HTTP/2
+		// where Connection: close triggers a connection-wide GOAWAY shutdown.
+		setCloseOnHTTP1(rec, r)
+	}
 	var actor *actorInfo
-	rawPath := r.URL.EscapedPath()
+
+	// Registered first so response write deadline and unread-body read deadline cleanup still run
+	// even if audit logging panics.
+	defer func() {
+		rec.armWrite()
+		if unreadBody {
+			// Expire the read deadline so net/http's finishRequest() -> reqBody.Close() fails
+			// immediately instead of blocking forever on an unread client body.
+			_ = rc.SetReadDeadline(time.Unix(1, 0))
+		}
+	}()
 
 	defer func() {
 		if actor != nil {
@@ -406,12 +441,11 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			if code == 0 {
 				code = http.StatusOK
 			}
+			clientText := clientAddrText(s.resolveClientAddr(r))
 			s.securityLog(r.Context(), fmt.Sprintf(
-				"Admin action %s %s by %s (%s) answered %d",
-				r.Method, auditedRoute(rawPath), actor.user, actor.role.String(), code))
+				"Admin action %s %s by %s (%s) from %s answered %d",
+				r.Method, auditedRoute(rawPath), actor.user, actor.role.String(), clientText, code))
 		}
-		// Arm write deadline before returning so any net/http keep-alive teardown is also bounded.
-		rec.armWrite()
 	}()
 
 	setCommonSecurityHeaders(rec.Header())
@@ -434,6 +468,71 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		s.writeError(rec, r, rawPath, err)
+	}
+}
+
+func (s *Server) readBoundedBody(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, sem chan struct{}) ([]byte, bool) {
+	select {
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
+	default:
+		s.rejectOverloaded(w, r, rc, true)
+		return nil, false
+	}
+
+	_ = rc.SetReadDeadline(time.Now().Add(s.clientTimeout))
+	rawBody, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if readErr != nil {
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](readErr); tooLarge {
+			s.rejectTooLarge(w, r, rc)
+			return nil, false
+		}
+		s.logger.DebugContext(r.Context(), "admin request dropped: client did not send body within client timeout",
+			"timeout", s.clientTimeout, "err", readErr)
+		if conn, _, hijackErr := rc.Hijack(); hijackErr == nil {
+			_ = conn.Close()
+			return nil, false
+		}
+		setCommonSecurityHeaders(w.Header())
+		setCloseOnHTTP1(w, r)
+		_ = rc.SetWriteDeadline(time.Now().Add(s.clientTimeout))
+		writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "request body read timeout"})
+		_ = rc.SetReadDeadline(time.Unix(1, 0))
+		return nil, false
+	}
+	// Body reached EOF cleanly; clear the read deadline before calling into AdminOps so store
+	// latency is never cut short by clientTimeout.
+	_ = rc.SetReadDeadline(time.Time{})
+	return rawBody, true
+}
+
+func setCloseOnHTTP1(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor < 2 {
+		w.Header().Set("Connection", "close")
+	}
+}
+
+func (s *Server) rejectTooLarge(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) {
+	setCommonSecurityHeaders(w.Header())
+	s.applyCORS(w, r)
+	setCloseOnHTTP1(w, r)
+	_ = rc.SetWriteDeadline(time.Now().Add(s.clientTimeout))
+	writeJSON(w, http.StatusBadRequest, map[string]any{"error": "request body too large"})
+	_ = rc.SetReadDeadline(time.Unix(1, 0))
+}
+
+func (s *Server) rejectOverloaded(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, unreadBody bool) {
+	if conn, _, err := rc.Hijack(); err == nil {
+		_ = conn.Close()
+		return
+	}
+	if unreadBody {
+		setCloseOnHTTP1(w, r)
+	}
+	_ = rc.SetWriteDeadline(time.Now().Add(s.clientTimeout))
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "too many concurrent requests"})
+	if unreadBody {
+		_ = rc.SetReadDeadline(time.Unix(1, 0))
 	}
 }
 
@@ -666,7 +765,7 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, rest string, 
 		writeJSON(w, http.StatusOK, out)
 		return nil
 	case "POST schedules/{}/pause":
-		body, err := readJSONObject(w, r)
+		body, err := s.readJSONObject(w, r)
 		if err != nil {
 			return err
 		}
@@ -680,7 +779,7 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, rest string, 
 		}
 		return writeScheduleOutcome(w, outcome)
 	case "POST schedules/{}/resume":
-		body, err := readJSONObject(w, r)
+		body, err := s.readJSONObject(w, r)
 		if err != nil {
 			return err
 		}
@@ -694,7 +793,7 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, rest string, 
 		}
 		return writeScheduleOutcome(w, outcome)
 	case "POST schedules/{}/trigger":
-		body, err := readJSONObject(w, r)
+		body, err := s.readJSONObject(w, r)
 		if err != nil {
 			return err
 		}
@@ -789,7 +888,7 @@ func (s *Server) handleByKey(w http.ResponseWriter, r *http.Request, segments []
 		writeJSON(w, http.StatusOK, toTaskViewJSON(*t))
 		return nil
 	}
-	body, err := readJSONObject(w, r)
+	body, err := s.readJSONObject(w, r)
 	if err != nil {
 		return err
 	}
@@ -830,10 +929,7 @@ func (s *Server) userThrottleKey(name string) string {
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	client := s.resolveClientAddr(r)
-	clientText := "unknown"
-	if client.IsValid() {
-		clientText = client.String()
-	}
+	clientText := clientAddrText(client)
 	if s.isCrossSite(r) {
 		s.securityLog(r.Context(), fmt.Sprintf("Admin sign-in refused, sent by a page on another site, from %s", clientText))
 		return newHTTPError(http.StatusForbidden, "a sign-in from a page on another site is refused")
@@ -846,7 +942,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 		return tooManyLogins(w, wait)
 	}
 
-	body, err := readJSONObject(w, r)
+	body, err := s.readJSONObject(w, r)
 	if err != nil {
 		return err
 	}
@@ -970,8 +1066,21 @@ func (s *Server) formatSessionCookie(token string, maxAgeSeconds int64, r *http.
 
 func (s *Server) authenticate(r *http.Request) (*actorInfo, error) {
 	if authz := r.Header.Get("Authorization"); authz != "" {
-		return s.authenticateBearer(authz)
+		return s.authenticateBearer(r, authz)
 	}
+	return s.authenticateSession(r)
+}
+
+func (s *Server) peekAuthenticated(r *http.Request) bool {
+	if authz := r.Header.Get("Authorization"); authz != "" {
+		_, ok := s.matchBearer(authz)
+		return ok
+	}
+	_, err := s.authenticateSession(r)
+	return err == nil
+}
+
+func (s *Server) authenticateSession(r *http.Request) (*actorInfo, error) {
 	var token string
 	for _, header := range r.Header.Values("Cookie") {
 		for part := range strings.SplitSeq(header, ";") {
@@ -993,10 +1102,10 @@ func (s *Server) authenticate(r *http.Request) (*actorInfo, error) {
 	}, nil
 }
 
-func (s *Server) authenticateBearer(header string) (*actorInfo, error) {
+func (s *Server) matchBearer(header string) (bearerEntry, bool) {
 	scheme, rawToken, ok := strings.Cut(header, " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") || rawToken == "" || len(s.bearerTokens) == 0 {
-		return nil, newHTTPError(http.StatusUnauthorized, "not signed in")
+		return bearerEntry{}, false
 	}
 	// Check every configured token without short-circuiting so response timing does not leak position.
 	matchedIdx := -1
@@ -1007,14 +1116,37 @@ func (s *Server) authenticateBearer(header string) (*actorInfo, error) {
 		}
 	}
 	if matchedIdx < 0 {
+		return bearerEntry{}, false
+	}
+	return s.bearerTokens[matchedIdx], true
+}
+
+func (s *Server) authenticateBearer(r *http.Request, header string) (*actorInfo, error) {
+	entry, ok := s.matchBearer(header)
+	if !ok {
+		s.logBearerRefusal(r)
 		return nil, newHTTPError(http.StatusUnauthorized, "not signed in")
 	}
-	entry := s.bearerTokens[matchedIdx]
 	return &actorInfo{
 		user:     entry.name,
 		role:     entry.role,
 		isBearer: true,
 	}, nil
+}
+
+func (s *Server) logBearerRefusal(r *http.Request) {
+	client := s.resolveClientAddr(r)
+	clientText := clientAddrText(client)
+	addrKey := hex.EncodeToString(digestSecret(s.throttleKeySalt, throttleKey(client)))
+	if wait := s.bearerLogThrottle.attempt(addrKey); wait > 0 {
+		if s.bearerLogThrottle.firstRefusal(addrKey) {
+			s.securityLog(r.Context(), fmt.Sprintf(
+				"Admin bearer authentication refused repeatedly from %s (further refusals suppressed during backoff)",
+				clientText))
+		}
+		return
+	}
+	s.securityLog(r.Context(), fmt.Sprintf("Admin bearer authentication refused from %s", clientText))
 }
 
 func (s *Server) buildOverview(ctx context.Context) (overviewJSON, error) {
@@ -1143,7 +1275,7 @@ func (s *Server) buildSchedules(ctx context.Context, r *http.Request) (scheduleP
 }
 
 func (s *Server) handleRetry(ctx context.Context, w http.ResponseWriter, r *http.Request, id int64) error {
-	body, err := readJSONObject(w, r)
+	body, err := s.readJSONObject(w, r)
 	if err != nil {
 		return err
 	}
@@ -1171,7 +1303,7 @@ func (s *Server) handleRetry(ctx context.Context, w http.ResponseWriter, r *http
 }
 
 func (s *Server) handleCancel(ctx context.Context, w http.ResponseWriter, r *http.Request, id int64) error {
-	body, err := readJSONObject(w, r)
+	body, err := s.readJSONObject(w, r)
 	if err != nil {
 		return err
 	}
@@ -1328,7 +1460,14 @@ func isJSONContentType(ct string) bool {
 	return strings.EqualFold(strings.TrimSpace(mediaType), "application/json")
 }
 
-func readJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
+func clientAddrText(client netip.Addr) string {
+	if client.IsValid() {
+		return client.String()
+	}
+	return "unknown"
+}
+
+func (s *Server) readJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
 	if !isJSONContentType(r.Header.Get("Content-Type")) {
 		return nil, newHTTPError(http.StatusUnsupportedMediaType, "the request body must be JSON, sent with Content-Type: application/json")
 	}
@@ -1336,9 +1475,14 @@ func readJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, err
 	if preRead, ok := r.Context().Value(bodyCtxKey{}).([]byte); ok {
 		data = preRead
 	} else if r.Body != nil {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(s.clientTimeout))
 		var err error
-		data, err = io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+		data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 		if err != nil {
+			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+				return nil, newHTTPError(http.StatusBadRequest, "request body too large")
+			}
 			return nil, newHTTPError(http.StatusBadRequest, "malformed JSON")
 		}
 	}

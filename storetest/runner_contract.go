@@ -1083,12 +1083,14 @@ func testRunnerStartByAndDelayClamp(t *testing.T, cfg RunnerContractConfig) {
 	})
 
 	// Enqueue task with a short startBy deadline before Start, let it pass, then start the runner so maintenance expires it.
-	deadline := time.Now().UTC().Add(60 * time.Millisecond)
+	deadline := time.Now().UTC().Add(500 * time.Millisecond)
 	expRes, err := r.Client().Enqueue(env.ctx, bth.NewVoidRequest(tt).StartBy(deadline).MustBuild())
 	if err != nil {
 		t.Fatalf("Enqueue expiring: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	if rem := time.Until(deadline) + 25*time.Millisecond; rem > 0 {
+		time.Sleep(rem)
+	}
 
 	if err := r.Start(env.ctx); err != nil {
 		t.Fatalf("Start: %v", err)

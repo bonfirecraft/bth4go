@@ -137,6 +137,9 @@ func (o *TaskObserver) record(event bth.TaskEvent) {
 		o.countTask(ctx, e.Task.TypeName(), e.Task.Queue(), "cancelled", e.Outcome)
 	case bth.EventLeaseExpired:
 		o.countTask(ctx, e.Type, e.Queue, "lease_lost", bth.OutcomeApplied)
+		if e.Dead {
+			o.countTask(ctx, e.Type, e.Queue, "died", bth.OutcomeApplied)
+		}
 	case bth.EventExpired:
 		o.countTask(ctx, e.Type, e.Queue, "expired", bth.OutcomeApplied)
 	case bth.EventDeferred:

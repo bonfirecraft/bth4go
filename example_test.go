@@ -3,12 +3,14 @@ package bth_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bonfirecraft/bth4go"
 	"github.com/bonfirecraft/bth4go/bthtest"
+	"github.com/bonfirecraft/bth4go/spi"
 )
 
 func TestErgonomicEnqueueOptionsAndZoneName(t *testing.T) {
@@ -99,4 +101,88 @@ func TestErgonomicEnqueueOptionsAndZoneName(t *testing.T) {
 	if _, err := runner.Client().PutSchedule(ctx, sched.WithZone(time.Local)); !errors.Is(err, bth.ErrValidation) {
 		t.Fatalf("PutSchedule(time.Local) err = %v, want ErrValidation", err)
 	}
+}
+
+type ctxCheckingStore struct {
+	*bthtest.InMemoryStore
+}
+
+func (s *ctxCheckingStore) Ack(ctx context.Context, id int64, revision int, keep, keepPayload bool, effect *spi.ScheduleEffect) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return s.InMemoryStore.Ack(ctx, id, revision, keep, keepPayload, effect)
+}
+
+func (s *ctxCheckingStore) AckAll(ctx context.Context, leases []spi.LeaseRef, keep, keepPayload bool) ([]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.InMemoryStore.AckAll(ctx, leases, keep, keepPayload)
+}
+
+func TestShutdownOutcomeWriteSucceedsAfterTimeout(t *testing.T) {
+	ctx := t.Context()
+	store := &ctxCheckingStore{InMemoryStore: bthtest.NewInMemoryStore()}
+	if err := store.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	tt := bth.MustVoidTaskType("slow-finish")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	reg := bth.NewProcessorRegistry()
+	bth.MustRegisterVoid(reg, tt, func(ctx context.Context, tc *bth.TaskContext) error {
+		close(started)
+		<-release
+		return nil
+	})
+
+	runner, err := bth.NewRunner(ctx, store,
+		bth.WithRegistry(reg),
+		bth.WithConcurrency(bth.MustFixedConcurrency(1)),
+		bth.WithIdlePollInterval(10*time.Millisecond),
+		bth.WithLeaseDuration(5*time.Second),
+		bth.WithShutdownTimeout(50*time.Millisecond),
+		bth.WithLogger(slog.New(slog.DiscardHandler)),
+	)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if err := runner.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	res, err := bth.EnqueueVoid(ctx, runner.Client(), tt)
+	if err != nil {
+		t.Fatalf("EnqueueVoid: %v", err)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("task did not start in time")
+	}
+
+	// Stop times out while the task is still running, cancelling leaseCtx.
+	if runner.Stop(ctx) {
+		t.Fatal("expected Stop to return false while task is still running")
+	}
+
+	// Finish the task shortly after shutdownTimeout; its Ack must still commit on a decoupled outcomeCtx.
+	close(release)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tv, err := runner.Admin().Task(ctx, res.ID)
+		if err != nil {
+			t.Fatalf("Task: %v", err)
+		}
+		if tv != nil && tv.State() == bth.StateSucceeded {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tv, _ := runner.Admin().Task(ctx, res.ID)
+	t.Fatalf("task did not reach SUCCEEDED after post-timeout completion (state=%v)", tv.State())
 }

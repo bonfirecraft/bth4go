@@ -1,9 +1,11 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -764,6 +766,46 @@ func TestRegistrySequenceLimitAndUnreadableTask(t *testing.T) {
 		}
 		if len(endLeaseArgs) != 2 || !reflect.DeepEqual(endLeaseArgs[0], []int64{11}) || endLeaseArgs[1] != 7 {
 			t.Fatalf("endLeaseArgs = %#v, want [[]int64{11}, 7]", endLeaseArgs)
+		}
+	})
+
+	t.Run("Claim returns already-leased readable rows when endLeases fails", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		now := time.UnixMilli(1700000000000).UTC()
+		db := &fakeDB{
+			onQuery: func(sql string, args ...any) (pgx.Rows, error) {
+				return &fakeRows{rows: [][]any{
+					makeRawTaskSlice(10, 2, now, now, nil),
+					makeRawTaskSlice(11, 2, now, now, new("not-json")),
+				}}, nil
+			},
+			onExec: func(sql string, args ...any) (pgconn.CommandTag, error) {
+				return pgconn.CommandTag{}, errors.New("connection reset")
+			},
+		}
+		store, err := postgres.NewStoreWithDB(db, "app")
+		if err != nil {
+			t.Fatalf("NewStoreWithDB: %v", err)
+		}
+		claimed, err := store.Claim(t.Context(), spi.ClaimRequest{
+			Grants:   []spi.QueueGrant{{QueueID: 1, Share: 2, Cap: 2}},
+			Count:    2,
+			Lease:    30 * time.Second,
+			RunnerID: 7,
+		})
+		if err != nil {
+			t.Fatalf("Claim returned error despite readable leased rows: %v", err)
+		}
+		if len(claimed) != 1 || claimed[0].ID != 10 {
+			t.Fatalf("claimed = %+v, want [10]", claimed)
+		}
+		logged := logBuf.String()
+		if !strings.Contains(logged, "failed to end leases for unreadable tasks") || !strings.Contains(logged, "unreadable_count=1") {
+			t.Fatalf("expected warning log for endLeases failure, got %q", logged)
 		}
 	})
 

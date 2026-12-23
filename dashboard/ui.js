@@ -61,9 +61,13 @@ export function sum(obj) {
   return Object.values(obj || {}).reduce((a, b) => a + Number(b || 0), 0);
 }
 
+const MAX_INDENT_JSON_LENGTH = 65536;
+const MAX_INDENT_JSON_DEPTH = 32;
+
 // Lays out JSON text over lines without parsing it: JSON.parse would round a number above 2^53 and drop the
 // trailing zero of 1.10, and a payload is shown as it is stored.
 export function indentJson(text) {
+  if (!text || text.length > MAX_INDENT_JSON_LENGTH) return text || '';
   let out = '';
   let depth = 0;
   for (let i = 0; i < text.length; i++) {
@@ -81,12 +85,12 @@ export function indentJson(text) {
         i = next;
       } else {
         depth++;
-        out += c + '\n' + '  '.repeat(depth);
+        out += c + '\n' + '  '.repeat(Math.min(depth, MAX_INDENT_JSON_DEPTH));
       }
     } else if (c === '}' || c === ']') {
       depth = Math.max(0, depth - 1);
-      out += '\n' + '  '.repeat(depth) + c;
-    } else if (c === ',') out += ',\n' + '  '.repeat(depth);
+      out += '\n' + '  '.repeat(Math.min(depth, MAX_INDENT_JSON_DEPTH)) + c;
+    } else if (c === ',') out += ',\n' + '  '.repeat(Math.min(depth, MAX_INDENT_JSON_DEPTH));
     else if (c === ':') out += ': ';
     else if (!/\s/.test(c)) out += c;
   }

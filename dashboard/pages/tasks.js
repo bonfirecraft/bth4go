@@ -150,8 +150,9 @@ export function makeTasksPage({ fixedState = null, title = 'Tasks', basePath = '
       function failureText(t, full) {
         const f = t.failures && t.failures[t.failures.length - 1];
         if (!f) return '';
-        const type = full ? f.type : f.type.replace(/^.*\./, '');
-        return f.message ? type + ': ' + f.message : type;
+        const raw = f.type || '';
+        const type = full ? raw : raw.replace(/^.*\./, '');
+        return f.message ? (type ? type + ': ' + f.message : f.message) : type;
       }
       return {
         state, queue, rows, queues, loading, loadingMore, error, hasMore, bulkBusy, admin, keyText, keyMissing, finding, findByKey,

@@ -404,6 +404,8 @@ func WithShutdownTimeout(d time.Duration) RunnerOption {
 }
 
 // WithServiceCheckInterval sets the service health check interval (default 10s, min 1ms).
+//
+// Deprecated: WithServiceCheckInterval is a no-op in bth4go and retained for source compatibility.
 func WithServiceCheckInterval(d time.Duration) RunnerOption {
 	return func(c *runnerConfig) {
 		v, err := requireRunnerInterval(d, time.Millisecond, "serviceCheckInterval")
@@ -1030,9 +1032,12 @@ func (r *BackgroundRunner) shutDown(ctx context.Context) {
 	if lc != nil {
 		lc()
 	}
+	postDeadline := time.Now().Add(max(remainingWait(ctx, deadline), 100*time.Millisecond))
 	if proc != nil {
-		wait := max(remainingWait(ctx, deadline), 100*time.Millisecond)
-		proc.waitRenewDone(wait)
+		proc.waitRenewDone(remainingWait(ctx, postDeadline))
+	}
+	if maint != nil {
+		maint.waitDone(remainingWait(ctx, postDeadline))
 	}
 }
 

@@ -3,7 +3,6 @@ package cron
 import (
 	"container/list"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,12 +25,13 @@ type cacheEntry struct {
 }
 
 type parsedCron struct {
-	minutes           uint64 // bits 0..59
-	hours             uint32 // bits 0..23
-	daysOfMonth       uint32 // bits 1..31
-	months            uint16 // bits 1..12
-	daysOfWeek        uint8  // bits 0..6 (0 = Sunday)
-	everyMinuteOrHour bool
+	minutes            uint64 // bits 0..59
+	hours              uint32 // bits 0..23
+	daysOfMonth        uint32 // bits 1..31
+	months             uint16 // bits 1..12
+	daysOfWeek         uint8  // bits 0..6 (0 = Sunday)
+	bothDaysRestricted bool
+	everyMinuteOrHour  bool
 }
 
 var monthNames = map[string]int{
@@ -362,12 +362,13 @@ func parse(expression string) (*parsedCron, error) {
 	}
 
 	return &parsedCron{
-		minutes:           mins,
-		hours:             uint32(hrs),
-		daysOfMonth:       uint32(dom),
-		months:            uint16(mon),
-		daysOfWeek:        uint8(dow),
-		everyMinuteOrHour: strings.HasPrefix(fields[0], "*") || strings.HasPrefix(fields[1], "*"),
+		minutes:            mins,
+		hours:              uint32(hrs),
+		daysOfMonth:        uint32(dom),
+		months:             uint16(mon),
+		daysOfWeek:         uint8(dow),
+		bothDaysRestricted: fields[2] != "*" && fields[4] != "*",
+		everyMinuteOrHour:  strings.HasPrefix(fields[0], "*") || strings.HasPrefix(fields[1], "*"),
 	}, nil
 }
 
@@ -389,8 +390,8 @@ func parseField(spec string, minVal, maxVal int, names map[string]int, isDow boo
 				return 0, fmt.Errorf("multiple '/' in %q", part)
 			}
 			rangeStr = before
-			s, err := strconv.Atoi(after)
-			if err != nil || s <= 0 {
+			s, ok := parseUnsignedDigits(after)
+			if !ok || s <= 0 {
 				return 0, fmt.Errorf("invalid step in %q", part)
 			}
 			step = s
@@ -418,6 +419,9 @@ func parseField(spec string, minVal, maxVal int, names map[string]int, isDow boo
 			if err != nil {
 				return 0, err
 			}
+			if isDow && end == 0 && start >= 1 && start <= 6 {
+				end = 7
+			}
 			if start > end {
 				return 0, fmt.Errorf("range start %d exceeds end %d", start, end)
 			}
@@ -428,6 +432,9 @@ func parseField(spec string, minVal, maxVal int, names map[string]int, isDow boo
 			}
 			start = v
 			if hasStep {
+				if isDow && start == 7 {
+					start = 0
+				}
 				end = maxVal
 				if isDow {
 					end = 6
@@ -460,8 +467,8 @@ func parseAtom(s string, minVal, maxVal int, names map[string]int) (int, error) 
 			return v, nil
 		}
 	}
-	v, err := strconv.Atoi(s)
-	if err != nil {
+	v, ok := parseUnsignedDigits(s)
+	if !ok {
 		return 0, fmt.Errorf("invalid value %q", s)
 	}
 	if v < minVal || v > maxVal {
@@ -474,7 +481,9 @@ func (p *parsedCron) dayMatches(year int, month time.Month, day int) bool {
 	domHit := (p.daysOfMonth & (1 << uint(day))) != 0
 	dow := int(time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Weekday())
 	dowHit := (p.daysOfWeek & (1 << uint(dow))) != 0
-	// cron-utils UNIX definition intersects DOM and DOW (verified against CronTest.plainSearch).
+	if p.bothDaysRestricted {
+		return domHit || dowHit
+	}
 	return domHit && dowHit
 }
 
@@ -486,7 +495,7 @@ func (p *parsedCron) nextMatch(local time.Time) (time.Time, bool) {
 		cand = cand.Add(time.Minute)
 	}
 
-	maxYear := cand.Year() + 28
+	maxYear := cand.Year() + 40
 	year := cand.Year()
 	month := int(cand.Month())
 	day := cand.Day()
