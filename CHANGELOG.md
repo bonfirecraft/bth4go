@@ -4,7 +4,7 @@ Every release has one section here, titled `## [X.Y.Z] - YYYY-MM-DD`. The
 release workflow publishes that section as the release notes and refuses a
 release without it.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-24
 
 ### Changed
 
